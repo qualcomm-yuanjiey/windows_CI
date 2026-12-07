@@ -3,3 +3,6 @@ __pycache__/
 
 # generated per-commit sequences from bisect_runner.py
 client/sequence/bisect/tmp/
+
+# runtime logs written by the bridge server
+*.log
