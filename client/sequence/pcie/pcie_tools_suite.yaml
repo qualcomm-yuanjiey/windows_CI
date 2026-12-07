@@ -1,0 +1,136 @@
+# ============================================================
+# PCIe / NVMe test suite for hamoa-iot-evk (no compile / no flash)
+#   power cycle -> push PCIE_TOOLS -> config space / nvme-cli dumps -> fio steps ->
+#   APST wake-up latency -> blktests (nvme, PCI device tests) -> sysperf captures
+#   (fio with the nvme / pcie modules, reset / FLR / retrain / rescan steps)
+#
+#   python client/sequence_runner.py --host 10.64.68.116 \
+#       --sequence client/sequence/pcie/pcie_tools_suite.yaml
+#
+# Tools : github/tools/PCIE_TOOLS (./build.sh), pushed to /pcie_tools
+# Scripts / docs / results: Chip_doc/hamoa_evk_doc/pcie (README.md, ISSUES.md)
+# Output: Chip_doc/hamoa_evk_doc/pcie/runs/latest (overwritten every run),
+#         sysperf data in github/tools/sysperf/data/suite_*
+# Writes to the NVMe: fio write steps stay in [100G, 116G); blktests nvme/032 and
+#         nvme/053 write data on the disk (treat it as a scratch disk).
+# ============================================================
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/pcie_tools_suite.log"
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 60
+
+  - id: prepare_run_dir
+    action: linux_shell
+    params:
+      command: "D=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/runs/latest; \
+        rm -rf \"${D:?}\"; mkdir -p \"$D\"; chmod 777 \"$D\"; date > \"$D/started.txt\""
+    on_fail: abort
+
+  # push_checked: verifies md5 on the board (the Z: share can serve stale files)
+  - id: push_tools
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/sysperf/board && \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python t3k.py --timeout 600 push \
+        /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/PCIE_TOOLS/out /pcie_tools && \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python t3k.py --timeout 120 push \
+        /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/scripts /pcie_tools/scripts && \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python t3k.py push \
+        /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/scripts/blktests_config /pcie_tools/blktests/config"
+      timeout: 900
+    on_fail: abort
+
+  - id: setup_tools
+    action: adb
+    params:
+      command: "shell sh /pcie_tools/setup.sh; cp /pcie_tools/scripts/*.sh /pcie_tools/; adduser -D -H -s /pcie_tools/bin/user-shell blkt; id blkt"
+    on_fail: abort
+
+  # ---------------- functional: topology / config space / NVMe ----------------
+  - id: config_space
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/sysperf/board && \
+        D=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/runs/latest; \
+        P=/local/mnt/workspace/yyj/python_env/venv/bin/python; \
+        $P t3k.py shell '. /pcie_tools/env.sh; lspci -i /pcie_tools/share/pci.ids -tv; lspci -i /pcie_tools/share/pci.ids -vvv -nn' > $D/lspci.txt && \
+        $P t3k.py shell '. /pcie_tools/env.sh; sh /pcie_tools/mps.sh; for d in 0003:02:08.0 0003:05:00.0; do echo $d LnkSta=$(setpci -s $d CAP_EXP+12.w); done' > $D/mps_lnksta.txt && \
+        $P t3k.py shell '. /pcie_tools/env.sh; nvme list; nvme id-ctrl /dev/nvme0 -H; nvme smart-log /dev/nvme0; nvme error-log /dev/nvme0 -e 8; nvme get-feature /dev/nvme0 -f 0x0c -H; nvme get-feature /dev/nvme0 -f 0x0d -H' > $D/nvme_info.txt && \
+        $P t3k.py shell 'dmesg' > $D/dmesg_boot.txt"
+      timeout: 300
+    on_fail: continue
+
+  # ---------------- performance ----------------
+  - id: fio_steps
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/sysperf/board && \
+        D=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/runs/latest; \
+        P=/local/mnt/workspace/yyj/python_env/venv/bin/python; \
+        $P t3k.py --timeout 300 shell 'rm -rf /pcie_tools/results/suite; RES=/pcie_tools/results/suite sh /pcie_tools/fio_steps.sh 10 2>&1 | grep rc=' && \
+        $P t3k.py pull /pcie_tools/results/suite $D && \
+        $P -I $D/../../scripts/fio_summary.py $D/suite > $D/fio_summary.txt"
+      timeout: 600
+    on_fail: continue
+
+  - id: apst_wake_latency
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/sysperf/board && \
+        D=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/runs/latest; \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python t3k.py --timeout 200 shell \
+        'for t in 0.5 2.5; do echo idle=$t; sh /pcie_tools/wake_lat.sh $t 3; done; sh /pcie_tools/span_sweep.sh' > $D/wake_and_span.txt"
+      timeout: 300
+    on_fail: continue
+
+  # ---------------- blktests (PCI NVMe device tests, nvme/066 SED left out) ----------------
+  - id: blktests
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/sysperf/board && \
+        D=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/runs/latest; \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python t3k.py --timeout 1500 shell \
+        '. /pcie_tools/env.sh; cd /pcie_tools/blktests; rm -rf results; dmesg -c > /dev/null; bash ./check nvme/032 nvme/039 nvme/046 nvme/049 nvme/050 nvme/053 nvme/059 nvme/064 nvme/067 2>&1; echo CHECK_RC=$?; echo === dmesg; dmesg' > $D/blktests.txt"
+      timeout: 1700
+    on_fail: continue
+
+  # ---------------- sysperf: mechanism ----------------
+  - id: sysperf_fio
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/sysperf && \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python board/run.py suite_fio \
+        --workload /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/scripts/sysperf_fio.sh \
+        --timeout 600 -- -m sched,irq,block,nvme,pcie -b 131072 && \
+        cp data/suite_fio/report/report.txt /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/runs/latest/sysperf_fio.txt"
+      timeout: 1500
+    on_fail: continue
+
+  - id: sysperf_recovery
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/sysperf && \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python board/run.py suite_recovery \
+        --workload /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/scripts/recovery_steps.sh \
+        --timeout 300 -- -m sched,irq,wq,block,nvme,pcie -b 65536 && \
+        cp data/suite_recovery/report/report.txt /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/runs/latest/sysperf_recovery.txt"
+      timeout: 1200
+    on_fail: continue
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 5

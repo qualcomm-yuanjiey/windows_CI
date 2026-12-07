@@ -1,0 +1,72 @@
+# ============================================================
+# MSM DRM "first light" ftrace for hamoa-iot-evk
+#   flash -> boot -> push trace script -> unbind/bind msm_dpu under ftrace
+#   -> pull results straight into Chip_doc/hamoa_evk_doc/mdss/light_flow
+# Kernel must be built with CONFIG_FUNCTION_GRAPH_TRACER (+RETVAL), see
+# light_flow/README.md.  Compile is done separately (sheepdog, hamoa_evk_config).
+# Z:\yyj\git-repository on the Windows host == /local/mnt/workspace/yyj/develop_linux/git-repository
+# ============================================================
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/light_flow_ftrace.log"
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_edl
+    action: boot_edl
+    params:
+      sleep: 15
+
+  - id: flash_image
+    action: windows_shell
+    params:
+      command: "hamoa-evk_shell246.bat"
+      timeout: 180
+    on_fail: abort
+
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 90
+
+  - id: adb_wait
+    action: adb
+    params:
+      command: "wait-for-device"
+      timeout: 120
+    on_fail: abort
+
+  - id: push_script
+    action: adb_push
+    params:
+      local: 'Z:\yyj\git-repository\Talos_repository\upstream_linux-next\linux-sheepdog\Chip_doc\hamoa_evk_doc\mdss\light_flow\scripts\trace_light_flow.sh'
+      remote: /trace_light_flow.sh
+    on_fail: abort
+
+  # run detached on the board: a long blocking adb call hits the client
+  # recv timeout and gets retried (= script started twice)
+  - id: run_trace_bg
+    action: adb
+    params:
+      command: "shell setsid sh /trace_light_flow.sh > /lf_run.log 2>&1 < /dev/null &"
+      timeout: 30
+    on_fail: abort
+
+  # tracing + pull + power off are driven by light_flow/scripts/poll_and_pull.py
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 420
+
+  - id: copy_uart_log
+    action: linux_shell
+    params:
+      command: "cp /tmp/serial_logs/light_flow_ftrace.log /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/mdss/light_flow/uart_console.log"
+    on_fail: continue

@@ -1,0 +1,56 @@
+# ============================================================
+# msm-next + b4/dpu_rebind_issues fixes (branch msm-next-dpu_rebind_issues
+# in linux-sheepdog/msm): build, flash, boot hamoa-iot-evk
+#   build (msm tree, defconfig, DRM_MSM=m) -> EDL flash -> boot
+# unbind/bind test afterwards: light_flow/scripts/run_loop.py
+# ============================================================
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/msm_dpu_rebind_boot.log"
+
+  - id: compile_repo
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+        python3 sheepdog-slave.py --repo-config template-slave-qli.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/msm \
+        --compile-config defconfig --board-config hamoa_evk_config.yaml --build_only"
+      timeout: 3600
+    on_fail: abort
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_edl
+    action: boot_edl
+    params:
+      sleep: 15
+
+  - id: flash_image
+    action: windows_shell
+    params:
+      command: "hamoa-evk_shell246.bat"
+      timeout: 180
+    on_fail: abort
+
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 10
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 120
+
+  - id: copy_uart_log
+    action: linux_shell
+    params:
+      command: "mkdir -p /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/mdss/light_flow/board_raw/msm_dpu_rebind && \
+        cp /tmp/serial_logs/msm_dpu_rebind_boot.log /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/mdss/light_flow/board_raw/msm_dpu_rebind/uart_boot.log"
+    on_fail: continue

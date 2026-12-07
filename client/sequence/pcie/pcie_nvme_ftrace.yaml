@@ -1,0 +1,118 @@
+# ============================================================
+# PCIe NVMe ftrace test for hamoa-iot-evk
+#   compile -> flash -> boot -> ftrace IRQ path / probe flow / MSI-X setup
+#   needs CONFIG_FTRACE / FUNCTION_GRAPH_TRACER / GENERIC_IRQ_DEBUGFS
+#   Kernel source path / flash tool are the same as base/sequence.yaml
+# ============================================================
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/pcie_nvme_ftrace.log"
+
+  - id: compile_repo
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+        python3 sheepdog-slave.py --repo-config template-slave-qli.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next \
+        --compile-config defconfig --board-config hamoa_evk_config.yaml --build_only"
+      timeout: 3600
+    on_fail: abort
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_edl
+    action: boot_edl
+    params:
+      sleep: 15
+
+  - id: flash_image
+    action: windows_shell
+    params:
+      command: "hamoa-evk_shell246.bat"
+      timeout: 180
+    on_fail: abort
+
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 90                                       # wait for board to fully boot
+
+  # NOTE: server splits adb command by whitespace (no host shell),
+  #       so do NOT use quoted strings with spaces.
+  - id: mount_fs
+    action: adb
+    params:
+      command: "shell mount -t debugfs none /sys/kernel/debug; mount -t tracefs none /sys/kernel/tracing; cat /sys/kernel/tracing/available_tracers"
+    on_fail: continue
+
+  # ---------------- IRQ domain hierarchy ----------------
+  - id: irq_domains
+    action: adb
+    params:
+      command: "shell ls /sys/kernel/debug/irq/domains/"
+    on_fail: continue
+
+  - id: irq_desc_nvme
+    action: adb
+    params:
+      command: "shell for i in $(ls /sys/bus/pci/devices/0003:05:00.0/msi_irqs | head -n 2); do echo == irq $i; cat /sys/kernel/debug/irq/irqs/$i; done"
+    on_fail: continue
+
+  - id: irq_desc_rc
+    action: adb
+    params:
+      command: "shell for i in $(grep -e qcom_pcie_global_irq3 -e 0003:00:00.0 /proc/interrupts | cut -d: -f1); do echo == irq $i; cat /sys/kernel/debug/irq/irqs/$i; done"
+    on_fail: continue
+
+  # ---------------- A. IRQ / submit call stack ----------------
+  - id: trace_irq_stack
+    action: adb
+    params:
+      command: "shell cd /sys/kernel/tracing; echo 0 > tracing_on; echo nop > current_tracer; echo nvme_irq > set_ftrace_filter; echo nvme_queue_rq >> set_ftrace_filter; echo 1 > options/func_stack_trace; echo function > current_tracer; echo > trace; echo 3 > /proc/sys/vm/drop_caches; echo 1 > tracing_on; dd if=/dev/nvme0n1 of=/dev/null bs=4k count=1 skip=77777; echo 0 > tracing_on; echo 0 > options/func_stack_trace; cat trace | head -n 120"
+      timeout: 60
+    on_fail: continue
+
+  - id: trace_irq_graph
+    action: adb
+    params:
+      command: "shell cd /sys/kernel/tracing; echo 0 > tracing_on; echo nop > current_tracer; echo > set_ftrace_filter; echo nvme_irq > set_graph_function; echo 4 > max_graph_depth; echo function_graph > current_tracer; echo > trace; echo 3 > /proc/sys/vm/drop_caches; echo 1 > tracing_on; dd if=/dev/nvme0n1 of=/dev/null bs=4k count=1 skip=88888; echo 0 > tracing_on; cat trace | head -n 80"
+      timeout: 60
+    on_fail: continue
+
+  # ---------------- B. driver probe flow ----------------
+  - id: trace_probe_graph
+    action: adb
+    params:
+      command: "shell cd /sys/kernel/tracing; echo 0 > tracing_on; echo nop > current_tracer; echo > set_graph_function; echo nvme_probe > set_graph_function; echo nvme_reset_work >> set_graph_function; echo 2 > max_graph_depth; echo 1 > options/funcgraph-proc; echo function_graph > current_tracer; echo > trace; echo 0003:05:00.0 > /sys/bus/pci/drivers/nvme/unbind; sleep 1; echo 1 > tracing_on; echo 0003:05:00.0 > /sys/bus/pci/drivers/nvme/bind; sleep 3; echo 0 > tracing_on; cat trace | grep -v -e mutex -e _raw_spin -e kfree -e kmalloc -e __kmalloc | head -n 300"
+      timeout: 60
+    on_fail: continue
+
+  # ---------------- C. MSI-X allocation path ----------------
+  - id: trace_msi_alloc
+    action: adb
+    params:
+      command: "shell cd /sys/kernel/tracing; echo 0 > tracing_on; echo nop > current_tracer; echo > set_graph_function; echo > set_ftrace_filter; for f in pci_alloc_irq_vectors_affinity its_irq_domain_alloc its_irq_compose_msi_msg pci_msi_domain_write_msg __pci_write_msi_msg its_send_mapti its_irq_domain_activate; do echo $f >> set_ftrace_filter; done; cat set_ftrace_filter; echo 1 > options/func_stack_trace; echo function > current_tracer; echo > trace; echo 0003:05:00.0 > /sys/bus/pci/drivers/nvme/unbind; sleep 1; echo 1 > tracing_on; echo 0003:05:00.0 > /sys/bus/pci/drivers/nvme/bind; sleep 3; echo 0 > tracing_on; echo 0 > options/func_stack_trace; cat trace | head -n 200"
+      timeout: 60
+    on_fail: continue
+
+  - id: irq_after
+    action: adb
+    params:
+      command: "shell grep -e nvme /proc/interrupts; ls -l /dev/nvme*"
+    on_fail: continue
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 5
+
+  - id: power_off_end
+    action: power_off
+    params:
+      sleep: 5

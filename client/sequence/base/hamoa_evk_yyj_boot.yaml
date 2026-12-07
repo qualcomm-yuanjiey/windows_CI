@@ -1,0 +1,59 @@
+# ============================================================
+# hamoa-evk-yyj boot test (x1e80100yyj SoC, doc-only description)
+#   1. build linux-next-x1e80100yyj with sheepdog -> efi.bin / dtb.bin
+#   2. EDL + flash with the hamoa EVK flash script
+#   3. power on and capture the serial console (uart21, COM12)
+# Pass criteria: kernel log on the console, GCC/TLMM/uart21 probe,
+# initramfs reached (no UFS/rootfs in this phase).
+# ============================================================
+
+# Board on the bridge server (client config.yaml 'devices:'); --device overrides.
+device: hamoa_evk
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/hamoa_evk_yyj_boot.log"
+
+  - id: compile_repo
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+        python3 sheepdog-slave.py --repo-config template-slave-qli.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next-x1e80100yyj \
+        --compile-config defconfig --board-config hamoa_evk_yyj_config.yaml --build_only"
+      timeout: 3600
+    on_fail: abort
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_edl
+    action: boot_edl
+    params:
+      sleep: 15
+
+  - id: flash_image
+    action: windows_shell
+    params:
+      command: "hamoa-evk_shell246.bat"
+      timeout: 180
+    on_fail: abort
+
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 10
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 180
+
+  - id: power_off_end
+    action: power_off
+    params:
+      sleep: 5

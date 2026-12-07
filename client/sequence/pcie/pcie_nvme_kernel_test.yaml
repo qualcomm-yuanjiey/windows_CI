@@ -1,0 +1,114 @@
+# ============================================================
+# PCIe NVMe kernel test for hamoa-iot-evk (no compile / no flash)
+#   pcie3 (1bd0000, domain 0003) -> ASM2824 -> NVMe 0003:05:00.0
+#   1. topology / BAR / capability
+#   2. IRQ: MSI-X vectors, GIC ITS mapping, per-queue counters under IO
+#   3. init flow: unbind / bind nvme driver and capture dmesg
+#   NOTE: server splits adb command by whitespace (no host shell),
+#         so do NOT use quoted strings with spaces.
+# ============================================================
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/pcie_nvme_kernel_test.log"
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 60
+
+  # ---------------- 1. topology / resource ----------------
+  - id: topo
+    action: adb
+    params:
+      command: "shell ls -l /sys/bus/pci/devices/ | grep 0003; cat /sys/bus/pci/devices/0003:05:00.0/resource | head -n 7; cat /proc/iomem | grep -i -e 0003: -e pcie -e nvme"
+    on_fail: continue
+
+  - id: nvme_cfg
+    action: adb
+    params:
+      command: "shell od -A x -t x1 -v /sys/bus/pci/devices/0003:05:00.0/config | head -n 16"
+    on_fail: continue
+
+  - id: nvme_attr
+    action: adb
+    params:
+      command: "shell cd /sys/bus/pci/devices/0003:05:00.0; echo irq=$(cat irq) numa=$(cat numa_node) msi_bus=$(cat msi_bus) power=$(cat power_state) aspm_l1=$(cat link/l1_aspm) d3cold=$(cat d3cold_allowed); ls msi_irqs | tr '\\n' ' '; echo; cat /sys/class/nvme/nvme0/model /sys/class/nvme/nvme0/firmware_rev /sys/class/nvme/nvme0/transport /sys/class/nvme/nvme0/queue_count 2>/dev/null"
+    on_fail: continue
+
+  # ---------------- 2. IRQ ----------------
+  - id: irq_domains
+    action: adb
+    params:
+      command: "shell mount -t debugfs none /sys/kernel/debug; ls /sys/kernel/debug/irq/domains/ | grep -i -e its -e msi -e pcie -e gic"
+    on_fail: continue
+
+  - id: irq_before
+    action: adb
+    params:
+      command: "shell head -n 1 /proc/interrupts; grep -e nvme -e pcie -e PCI -e aerdrv /proc/interrupts"
+    on_fail: continue
+
+  - id: irq_debug_one
+    action: adb
+    params:
+      command: "shell for i in $(ls /sys/bus/pci/devices/0003:05:00.0/msi_irqs | head -n 2); do echo == irq $i; cat /sys/kernel/debug/irq/irqs/$i; echo affinity=$(cat /proc/irq/$i/smp_affinity_list) effective=$(cat /proc/irq/$i/effective_affinity_list); done"
+    on_fail: continue
+
+  - id: io_load
+    action: adb
+    params:
+      command: "shell echo 3 > /proc/sys/vm/drop_caches; time dd if=/dev/nvme0n1 of=/dev/null bs=4k count=200000; echo 3 > /proc/sys/vm/drop_caches; time dd if=/dev/nvme0n1 of=/dev/null bs=1M count=2048 skip=4096"
+      timeout: 120
+    on_fail: continue
+
+  - id: io_pinned_cpu4
+    action: adb
+    params:
+      command: "shell echo 3 > /proc/sys/vm/drop_caches; taskset -c 4 dd if=/dev/nvme0n1 of=/dev/null bs=4k count=50000 skip=900000"
+      timeout: 60
+    on_fail: continue
+
+  - id: irq_after
+    action: adb
+    params:
+      command: "shell head -n 1 /proc/interrupts; grep -e nvme -e pcie -e PCI -e aerdrv /proc/interrupts"
+    on_fail: continue
+
+  - id: blk_mq_map
+    action: adb
+    params:
+      command: "shell for q in /sys/block/nvme0n1/mq/*; do echo $q cpus=$(cat $q/cpu_list); done"
+    on_fail: continue
+
+  # ---------------- 3. init flow ----------------
+  - id: unbind_bind
+    action: adb
+    params:
+      command: "shell echo 8 > /proc/sys/kernel/printk; dmesg -c > /dev/null; echo 0003:05:00.0 > /sys/bus/pci/drivers/nvme/unbind; sleep 1; ls /dev/nvme* ; echo 0003:05:00.0 > /sys/bus/pci/drivers/nvme/bind; sleep 3; ls /dev/nvme*; dmesg"
+      timeout: 60
+    on_fail: continue
+
+  - id: irq_after_rebind
+    action: adb
+    params:
+      command: "shell grep -e nvme /proc/interrupts | head -n 3; ls /sys/bus/pci/devices/0003:05:00.0/msi_irqs | tr '\\n' ' '"
+    on_fail: continue
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 5
+
+  - id: power_off_end
+    action: power_off
+    params:
+      sleep: 5

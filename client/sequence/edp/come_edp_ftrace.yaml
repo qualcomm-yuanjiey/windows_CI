@@ -1,0 +1,74 @@
+# ============================================================
+# COMe (SOM-6820 on SOM-DB5830) eDP/CH7513 debug kernel
+#   append defconfig_ftrace.fragment -> build (hamoa_come_config.yaml,
+#   pwm-backlight + i2c8 DTS from the working tree) -> restore defconfig
+#   -> EDL flash (hamoa-come_shell246.bat) -> boot -> UART 120 s
+# Collection afterwards: sysperf board/run.py + EDP/scripts (see EDP/README.md).
+# ============================================================
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/come_edp_ftrace.log"
+
+  - id: apply_fragment
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next && cp arch/arm64/configs/defconfig /tmp/come_edp_defconfig.orig && sed -i '/^# CONFIG_FTRACE is not set/d' arch/arm64/configs/defconfig && cat /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/come_doc/EDP/scripts/defconfig_ftrace.fragment >> arch/arm64/configs/defconfig"
+    on_fail: abort
+
+  - id: compile_repo
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+        python3 sheepdog-slave.py --repo-config template-slave-qli.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next \
+        --compile-config defconfig --board-config hamoa_come_config.yaml --build_only"
+      timeout: 3600
+    on_fail: continue
+
+  - id: restore_defconfig
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next && cp /tmp/come_edp_defconfig.orig arch/arm64/configs/defconfig"
+    on_fail: abort
+
+  - id: check_build
+    action: linux_shell
+    params:
+      command: "grep -q '^CONFIG_FTRACE=y' /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next/.config"
+    on_fail: abort
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_edl
+    action: boot_edl
+    params:
+      sleep: 15
+
+  - id: flash_image
+    action: windows_shell
+    params:
+      command: "hamoa-come_shell246.bat"
+      timeout: 180
+    on_fail: continue
+
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 10
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 120
+
+  - id: copy_uart_log
+    action: linux_shell
+    params:
+      command: "cp /tmp/serial_logs/come_edp_ftrace.log /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/come_doc/EDP/raw/uart_boot.log"
+    on_fail: continue

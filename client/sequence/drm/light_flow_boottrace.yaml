@@ -1,0 +1,55 @@
+# ============================================================
+# MSM DRM "first light" boot-time ftrace for hamoa-iot-evk
+#   build (DRM_MSM=y + embedded bootconfig light_flow.bconf)
+#   -> EDL flash -> boot -> keep the board on for collection
+# Collection: light_flow/scripts/lf_collect.sh pushed via adb afterwards.
+# ============================================================
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/light_flow_boottrace.log"
+
+  - id: compile_repo
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+        python3 sheepdog-slave.py --repo-config template-slave-qli.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next \
+        --compile-config defconfig --board-config hamoa_evk_config.yaml --build_only"
+      timeout: 3600
+    on_fail: abort
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_edl
+    action: boot_edl
+    params:
+      sleep: 15
+
+  - id: flash_image
+    action: windows_shell
+    params:
+      command: "hamoa-evk_shell246.bat"
+      timeout: 180
+    on_fail: abort
+
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 10
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 120
+
+  - id: copy_uart_log
+    action: linux_shell
+    params:
+      command: "cp /tmp/serial_logs/light_flow_boottrace.log /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/mdss/light_flow/uart_boot.log"
+    on_fail: continue

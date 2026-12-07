@@ -1,0 +1,130 @@
+# ============================================================
+# Sequence: trace-cmd record via ADB
+# ============================================================
+# Workflow:
+#   1. Boot board normally and wait for it to come up
+#   2. Push trace-cmd binary and libs from Windows host to device
+#   3. Fix up library paths on the board
+#   4. Run trace-cmd record (sched events)
+#   5. Pull the resulting trace.dat back to the Windows host
+#   6. Copy trace.dat into the WSL KernelShark data directory
+# ============================================================
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/trace_cmd_session.log"
+
+  #- id: compile_repo
+  #  action: linux_shell
+  #  params:
+  #    command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+  #     python3 sheepdog-slave.py --repo-config template-slave-qli.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/qli-mainline/kernel \
+  #     --compile-config qli-config --board-config talos_config.yaml --build_only"
+  #    timeout: 3600
+  #  on_fail: abort
+#
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5                                        # seconds to wait after power off
+#
+  #- id: boot_edl
+  #  action: boot_edl
+  #  params:
+  #    sleep: 15                                       # wait for COM port to fully enumerate in EDL mode
+#
+  #- id: flash_image
+  #  action: windows_shell
+  #  params:
+  #    command: "talos_shell246.bat"
+  #    timeout: 180
+  #    #ignore_stderr: true
+  #  on_fail: abort
+#
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 30                                       # wait ~30 s for board to fully boot
+
+  # ----------------------------------------------------------
+  # Push trace-cmd binary
+  # ----------------------------------------------------------
+  - id: push_trace_cmd_bin
+    action: adb_push
+    params:
+      local:  '\\cse-cd02-lnx\workspace2\yyj\git-repository\debug_tool\trace_tool\trace-cmd\install_trace-cmd\usr\local\bin\trace-cmd'
+      remote: /
+    on_fail: abort
+
+  # ----------------------------------------------------------
+  # Push trace-cmd shared libraries
+  # ----------------------------------------------------------
+  - id: push_trace_cmd_libs
+    action: adb_push
+    params:
+      local:  '\\cse-cd02-lnx\workspace2\yyj\git-repository\debug_tool\trace_tool\install_obj\usr\local\lib64'
+      remote: /usr/lib/
+    on_fail: abort
+
+  # ----------------------------------------------------------
+  # Board: copy libs from lib64 sub-dir into /usr/lib/
+  # ----------------------------------------------------------
+  - id: fix_lib_path
+    action: adb
+    params:
+      command: "shell cp /usr/lib/lib64/* /usr/lib/"
+    on_fail: abort
+
+  # ----------------------------------------------------------
+  # Board: run trace-cmd record (sched events)
+  #   - runs in background; killed after a fixed duration via
+  #     a follow-up adb shell command
+  # ----------------------------------------------------------
+  - id: chmod 777 trace-cmd
+    action: adb
+    params:
+      command: "shell chmod 777 ./trace-cmd "
+      timeout: 10                                     # adjust capture duration (seconds)
+    on_fail: abort
+
+  # ----------------------------------------------------------
+  # Board: run trace-cmd record (sched events)
+  #   - runs in background; killed after a fixed duration via
+  #     a follow-up adb shell command
+  # ----------------------------------------------------------
+  - id: trace_record_start
+    action: adb
+    params:
+      command: "shell ./trace-cmd record -e sched  -- sleep 5"
+      timeout: 10                                     # adjust capture duration (seconds)
+    on_fail: abort
+
+  # ----------------------------------------------------------
+  # Pull trace.dat from device to Windows host
+  # ----------------------------------------------------------
+  - id: pull_trace_dat
+    action: adb_pull
+    params:
+      remote: /trace.dat
+      local:  'C:\wsl\tools\data_kernelshark\arm_trace.dat'
+    on_fail: abort
+
+  # ----------------------------------------------------------
+  # Windows: list files in KernelShark data dir (sanity check)
+  # ----------------------------------------------------------
+  - id: verify_trace_file
+    action: windows_shell
+    params:
+      command: "dir C:\\wsl\\tools\\data_kernelshark"
+      timeout: 15
+      success_patterns:
+        - "arm_trace.dat"
+    on_fail: continue
+
+  - id: stop_uart
+    action: stop_uart
+    params:
+      duration: 0

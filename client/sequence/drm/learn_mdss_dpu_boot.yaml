@@ -1,0 +1,69 @@
+# ============================================================
+# learn_mdss_dpu: boot-time ftrace/kprobe capture of the whole MSM MDSS/DPU
+# flow on hamoa-iot-evk
+#   append defconfig_mdss_dpu.fragment -> build (DRM_MSM=y + embedded
+#   mdss_dpu.bconf) -> restore the original (possibly locally modified) defconfig -> EDL flash -> boot -> UART 150 s
+# Collection afterwards: adb push kms_steps + md_collect.sh, run detached,
+# adb pull /md_out (see learn_mdss_dpu/README.md).
+# ============================================================
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/learn_mdss_dpu_boot.log"
+
+  - id: apply_fragment
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next && cp arch/arm64/configs/defconfig /tmp/learn_mdss_dpu_defconfig.orig && sed -i '/^# CONFIG_FTRACE is not set/d' arch/arm64/configs/defconfig && cat /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/mdss/learn_mdss_dpu/scripts/defconfig_mdss_dpu.fragment >> arch/arm64/configs/defconfig"
+    on_fail: abort
+
+  - id: compile_repo
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+        python3 sheepdog-slave.py --repo-config template-slave-qli.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next \
+        --compile-config defconfig --board-config hamoa_evk_config.yaml --build_only"
+      timeout: 3600
+    on_fail: abort
+
+  - id: restore_defconfig
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next && cp /tmp/learn_mdss_dpu_defconfig.orig arch/arm64/configs/defconfig"
+    on_fail: continue
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_edl
+    action: boot_edl
+    params:
+      sleep: 15
+
+  - id: flash_image
+    action: windows_shell
+    params:
+      command: "hamoa-evk_shell246.bat"
+      timeout: 180
+    on_fail: abort
+
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 10
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 150
+
+  - id: copy_uart_log
+    action: linux_shell
+    params:
+      command: "mkdir -p /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/mdss/learn_mdss_dpu/raw && cp /tmp/serial_logs/learn_mdss_dpu_boot.log /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/mdss/learn_mdss_dpu/raw/uart_boot.log"
+    on_fail: continue

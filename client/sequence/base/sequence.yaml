@@ -57,6 +57,27 @@ sequence:
       timeout: 3600
     on_fail: abort
 
+  # linux-next-hamoa-evk (full sequence: sequence_hamoa_evk.yaml, --device hamoa_evk)
+  #- id: compile_repo
+  #  action: linux_shell
+  #  params:
+  #    command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+  #      python3 sheepdog-slave.py --repo-config template-slave-qli.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next-hamoa-evk \
+  #      --compile-config defconfig --board-config hamoa_evk_config.yaml --build_only"
+  #    timeout: 3600
+  #  on_fail: abort
+
+  # linux-next-qcs615-ride (full sequence: sequence_qcs615_ride.yaml, --device talos;
+  # flash with talos_shell246.bat)
+  #- id: compile_repo
+  #  action: linux_shell
+  #  params:
+  #    command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+  #      python3 sheepdog-slave.py --repo-config template-slave-qli.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next-qcs615-ride \
+  #      --compile-config defconfig --board-config talos_config.yaml --build_only"
+  #    timeout: 3600
+  #  on_fail: abort
+
   #- id: compile_repo
   #  action: linux_shell
   #  params:

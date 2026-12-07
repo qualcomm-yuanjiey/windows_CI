@@ -1,0 +1,117 @@
+# ============================================================
+# PCIe NVMe debug sequence for hamoa-iot-evk
+#   compile -> flash -> boot -> collect PCIe/NVMe info via adb
+#   Kernel source path / flash tool are the same as base/sequence.yaml
+# ============================================================
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/pcie_nvme_debug.log"
+
+  - id: compile_repo
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+        python3 sheepdog-slave.py --repo-config template-slave-qli.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next \
+        --compile-config defconfig --board-config hamoa_evk_config.yaml --build_only"
+      timeout: 3600
+    on_fail: abort
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_edl
+    action: boot_edl
+    params:
+      sleep: 15
+
+  - id: flash_image
+    action: windows_shell
+    params:
+      command: "hamoa-evk_shell246.bat"
+      timeout: 180
+    on_fail: abort
+
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 90                                       # wait for board to fully boot
+
+  # ----------------------------------------------------------
+  # Collect PCIe / NVMe information
+  #   NOTE: server splits adb command by whitespace (no host shell),
+  #         so do NOT use quoted strings with spaces; pipes/redirects
+  #         are passed through and executed by the device shell.
+  # ----------------------------------------------------------
+  - id: adb_devices
+    action: adb
+    params:
+      command: "devices"
+    on_fail: continue
+
+  - id: dmesg_pcie
+    action: adb
+    params:
+      command: "shell dmesg | grep -i -e pci -e nvme -e pwrctrl | grep -v dummy.regulator"
+    on_fail: continue
+
+  - id: pci_devices
+    action: adb
+    params:
+      command: "shell for d in /sys/bus/pci/devices/*; do echo $d $(cat $d/vendor) $(cat $d/device) $(cat $d/class) $(cat $d/current_link_speed) x$(cat $d/current_link_width); done"
+    on_fail: continue
+
+  # pcie3 (x8 slot, domain 0003): dump PCIe cap LnkSta / SltSta
+  #   root port  : cap @0x70 -> LnkCtl/LnkSta @0x80
+  #   ASM2824    : cap @0x80 -> LnkCtl/LnkSta @0x90, SltCtl/SltSta @0x98
+  - id: pcie3_link_status
+    action: adb
+    params:
+      command: "shell for d in /sys/bus/pci/devices/0003:*; do echo == $d; od -A x -t x2 -j 0x80 -N 32 $d/config; done"
+    on_fail: continue
+
+  - id: slot_regulators
+    action: adb
+    params:
+      command: "shell for r in /sys/class/regulator/regulator.*; do echo $(cat $r/name) $(cat $r/state) users=$(cat $r/num_users); done | grep -i -e pcie -e nvme"
+    on_fail: continue
+
+  - id: slot_gpios
+    action: adb
+    params:
+      command: "shell mount -t debugfs none /sys/kernel/debug; grep -e gpio14[3-5] -e GPIO_18 -e GPIO_15[2-4] /sys/kernel/debug/pinctrl/f100000.pinctrl/pinmux-pins; cat /sys/kernel/debug/gpio | grep -e gpiochip3 -e gpiochip7 -A10 | grep -e gpiochip -e gpio6 -e gpio8"
+    on_fail: continue
+
+  - id: pci_rescan
+    action: adb
+    params:
+      command: "shell echo 1 > /sys/bus/pci/rescan; sleep 3; ls /sys/bus/pci/devices/"
+    on_fail: continue
+
+  - id: nvme_probe
+    action: adb
+    params:
+      command: "shell modprobe nvme; sleep 3; ls -l /dev/nvme*; cat /proc/partitions"
+    on_fail: continue
+
+  - id: nvme_read_test
+    action: adb
+    params:
+      command: "shell dd if=/dev/nvme0n1 of=/dev/null bs=1M count=256"
+      timeout: 60
+    on_fail: continue
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 5
+
+  - id: power_off_end
+    action: power_off
+    params:
+      sleep: 5

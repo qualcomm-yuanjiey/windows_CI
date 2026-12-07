@@ -1,0 +1,47 @@
+# ============================================================
+# PCIe / NVMe high load test for hamoa-iot-evk (no compile / no flash)
+#   needs PCIE_TOOLS on the board: run pcie_tools_suite.yaml first (or its push_tools /
+#   setup_tools steps) after a reboot
+#   stress.sh phases: seqrd_max, rndrd_max, randrw_mix, seqwr_long (120 s), cpu_contend, idle
+#   with a 2 s monitor (RAS DES link payload, link, AER, NVMe / SoC temperature, CPU freq)
+#
+#   python client/sequence_runner.py --host 10.64.68.116 \
+#       --sequence client/sequence/pcie/pcie_stress.yaml
+#
+# Heats the board (CPU > 100 C in cpu_contend, NVMe > 80 C in seqwr_long) and writes
+# ~150 GB into [100G, 600G) of the NVMe (scratch disk).
+# Output: Chip_doc/hamoa_evk_doc/pcie/runs/stress_latest (summary.txt + raw)
+# ============================================================
+
+sequence:
+
+  - id: push_scripts
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/sysperf/board && \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python t3k.py --timeout 120 push \
+        /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/scripts /pcie_tools/scripts"
+      timeout: 300
+    on_fail: abort
+
+  - id: stress
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/sysperf/board && \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python t3k.py --timeout 1200 shell \
+        'cp /pcie_tools/scripts/*.sh /pcie_tools/; rm -rf /pcie_tools/results/stress; sh /pcie_tools/stress.sh /pcie_tools/results/stress 2>&1 | tail -n 3'"
+      timeout: 1500
+    on_fail: abort
+
+  - id: pull_and_summarise
+    action: linux_shell
+    params:
+      command: "D=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie; \
+        rm -rf \"${D:?}/runs/stress_latest\"; mkdir -p \"$D/runs\"; chmod 777 \"$D/runs\"; \
+        cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/sysperf/board && \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python t3k.py pull /pcie_tools/results/stress $D/runs && \
+        mv $D/runs/stress $D/runs/stress_latest && \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python -I $D/scripts/stress_summary.py $D/runs/stress_latest > $D/runs/stress_latest/summary.txt && \
+        cat $D/runs/stress_latest/summary.txt"
+      timeout: 300
+    on_fail: continue
