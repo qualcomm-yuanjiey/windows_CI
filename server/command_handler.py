@@ -34,9 +34,13 @@ log = logging.getLogger("bridge.command_handler")
 # Internal helper
 # ---------------------------------------------------------------------------
 
-def _run(cmd: list[str], timeout: int) -> dict:
-    """Execute *cmd* as a subprocess and return a normalised result dict."""
-    log.debug("Executing: %s", " ".join(cmd))
+def _run(cmd, timeout: int) -> dict:
+    """
+    Execute *cmd* (argv list, or a raw command-line string passed to
+    CreateProcess unchanged) and return a normalised result dict.
+    """
+    cmd_str = cmd if isinstance(cmd, str) else " ".join(cmd)
+    log.debug("Executing: %s", cmd_str)
     try:
         result = subprocess.run(
             cmd,
@@ -53,7 +57,7 @@ def _run(cmd: list[str], timeout: int) -> dict:
             "stderr": result.stderr,
         }
     except subprocess.TimeoutExpired:
-        log.warning("Command timed out: %s", " ".join(cmd))
+        log.warning("Command timed out: %s", cmd_str)
         return {
             "status": "error",
             "returncode": -1,
@@ -339,4 +343,7 @@ class CommandHandler:
 
         timeout = int(payload.get("timeout", 60))
         log.info("Shell ▶ %s", raw)
-        return _run(["cmd", "/c", raw], timeout)
+        # Pass a raw command line: an argv list would make subprocess escape
+        # embedded quotes as \" which cmd.exe does not understand, breaking
+        # any command with a quoted path.  /s strips only the outer quotes.
+        return _run(f'cmd /d /s /c "{raw}"', timeout)

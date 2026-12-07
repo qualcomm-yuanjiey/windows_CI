@@ -15,6 +15,18 @@ bridge:
                                # (TACDev power-cycle blocks ~10 s on the server)
   auto_reconnect: true         # Reconnect automatically on connection loss
 
+# ------------------------------------------------------------
+# Multi-device: board name → ports on the bridge server.
+# Must match the 'devices:' list in server/config.yaml.
+# Select with:  python sequence_runner.py --device hamoa_come ...
+# 'host' is optional (defaults to bridge.host).
+# ------------------------------------------------------------
+devices:
+  hamoa_come: { command_port: 9000, serial_log_port: 9001 }
+  hamoa_evk:  { command_port: 9010, serial_log_port: 9011 }
+  talos:      { command_port: 9020, serial_log_port: 9021 }
+  purwa_evk:  { command_port: 9030, serial_log_port: 9031 }
+
 serial_log:
   default_save_dir: "/tmp/serial_logs"   # Default directory for captured serial logs
   default_duration: 60                   # Default capture duration in seconds
@@ -56,4 +68,4 @@ timeouts:
   capture_thread_start_wait: 1   # Seconds to let the capture thread connect
                                  # before the next sequence step runs
   capture_thread_stop_wait: 5    # Seconds to wait for the capture thread to exit
-                                 # cleanly after stop_uart
+                                 # cleanly after stop_uart

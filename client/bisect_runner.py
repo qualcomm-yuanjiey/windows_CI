@@ -142,10 +142,12 @@ def generate_sequence(commit_hash: str, template: Path, out_dir: Path, index: in
     return out_path
 
 
-def run_sequence(host: str, seq_path: Path) -> bool:
+def run_sequence(host: str, seq_path: Path, device: str = "") -> bool:
     """Invoke sequence_runner.py and return True if it exited 0."""
     runner = CLIENT_DIR / "sequence_runner.py"
     cmd = [sys.executable, str(runner), "--host", host, "--sequence", str(seq_path)]
+    if device:
+        cmd += ["--device", device]
     log.info("Running: %s", " ".join(cmd))
     return subprocess.run(cmd).returncode == 0
 
@@ -163,7 +165,7 @@ def cleanup_sequence(seq_path: Path):
 # Binary search
 # ---------------------------------------------------------------------------
 
-def bisect(host: str, commits: list, template: Path, out_dir: Path):
+def bisect(host: str, commits: list, template: Path, out_dir: Path, device: str = ""):
     """
     Binary search over commits (oldest → newest).
     commits[0] is assumed good, commits[-1] is assumed bad.
@@ -186,7 +188,7 @@ def bisect(host: str, commits: list, template: Path, out_dir: Path):
                  index, mid, commit_hash, message, remaining)
 
         seq_path = generate_sequence(commit_hash, template, out_dir, index)
-        success  = run_sequence(host, seq_path)
+        success  = run_sequence(host, seq_path, device)
         cleanup_sequence(seq_path)
         index += 1
 
@@ -224,6 +226,7 @@ def main():
         """),
     )
     parser.add_argument("--host",         required=True, help="Bridge server IP")
+    parser.add_argument("--device",       default="",    help="Target board name from client config.yaml 'devices:'")
     parser.add_argument("--begin_commit", required=True, help="Known-good commit ID (oldest end of range)")
     parser.add_argument("--end_commit",   required=True, help="Known-bad commit ID (newest end of range)")
     parser.add_argument(
@@ -250,7 +253,7 @@ def main():
     commits = get_commits(args.begin_commit, args.end_commit)
     show_commit_list(commits)
 
-    bisect(host=args.host, commits=commits, template=template, out_dir=out_dir)
+    bisect(host=args.host, commits=commits, template=template, out_dir=out_dir, device=args.device)
 
 
 if __name__ == "__main__":

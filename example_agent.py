@@ -26,6 +26,9 @@ Running
 
     # Or with a custom task:
     python example_agent.py --task "Flash the boot partition with /firmware/boot.img"
+
+    # Multi-device server: select a board from client/config.yaml 'devices:'
+    python example_agent.py --host 192.168.1.100 --device talos --mode debug --tac-action status
 """
 
 import argparse
@@ -500,6 +503,11 @@ if __name__ == "__main__":
         help=f"IP address of the Windows bridge server (default: {WINDOWS_HOST})",
     )
     parser.add_argument(
+        "--device",
+        default="",
+        help="Board name from client/config.yaml 'devices:' (selects command/serial ports)",
+    )
+    parser.add_argument(
         "--mode",
         choices=["demo", "agent", "monitor", "debug", "cycle-log"],
         default="demo",
@@ -566,6 +574,19 @@ if __name__ == "__main__":
         help="File path to save the serial log (default: /tmp/serial_logs/boot_log.txt, used with --mode cycle-log)",
     )
     args = parser.parse_args()
+
+    if args.device:
+        import yaml
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "client"))
+        from linux_client import resolve_endpoint
+        with open(os.path.join(os.path.dirname(__file__), "client", "config.yaml"), encoding="utf-8") as fh:
+            client_cfg = yaml.safe_load(fh) or {}
+        try:
+            _, COMMAND_PORT, SERIAL_LOG_PORT = resolve_endpoint(client_cfg, args.device)
+        except KeyError as exc:
+            parser.error(exc.args[0])
+        log.info("Device %s → command port %d, serial log port %d",
+                 args.device, COMMAND_PORT, SERIAL_LOG_PORT)
 
     if args.mode == "demo":
         run_standalone_demo(args.host)

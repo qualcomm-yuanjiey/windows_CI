@@ -11,6 +11,11 @@ Usage
 
     # Custom sequence file:
     python client/sequence_runner.py --sequence client/sequence/base/sequence.yaml --host 192.168.1.100
+
+    # Multi-device server: pick the board (ports come from config.yaml 'devices:')
+    python client/sequence_runner.py --host 192.168.1.100 --device talos \
+        --sequence client/sequence/base/sequence_qcs615_ride.yaml
+    python client/sequence_runner.py --list-devices
 """
 
 import argparse
@@ -27,7 +32,7 @@ import yaml
 # Allow running from repo root or client/ directory
 sys.path.insert(0, str(Path(__file__).parent))
 
-from linux_client import BridgeClient, BridgeClientError
+from linux_client import BridgeClient, BridgeClientError, resolve_endpoint
 from serial_log_receiver import SerialLogReceiver
 
 logging.basicConfig(
@@ -475,13 +480,14 @@ class SequenceRunner:
 # Config loader
 # ---------------------------------------------------------------------------
 
-def load_sequence(path: str) -> list:
+def load_sequence(path: str) -> tuple:
+    """Return (steps, device) – device is the optional top-level 'device:' key."""
     with open(path, "r", encoding="utf-8") as fh:
         data = yaml.safe_load(fh)
     steps = data.get("sequence", [])
     if not steps:
         raise ValueError(f"No 'sequence' key found in {path}")
-    return steps
+    return steps, data.get("device", "") or ""
 
 
 def load_client_config(path: str) -> dict:
@@ -514,22 +520,43 @@ if __name__ == "__main__":
         default="",
         help="Override bridge host IP (overrides config.yaml)",
     )
+    parser.add_argument(
+        "--device",
+        default="",
+        help="Target board name from 'devices:' in config.yaml (selects its ports). "
+             "Defaults to the sequence file's top-level 'device:' key.",
+    )
+    parser.add_argument(
+        "--list-devices",
+        action="store_true",
+        help="Print the boards defined in config.yaml and exit",
+    )
     args = parser.parse_args()
 
     # Load client config
     cfg        = load_client_config(args.config)
     bridge_cfg = cfg.get("bridge", {})
     timeouts   = cfg.get("timeouts", {})
+    auth_token = bridge_cfg.get("auth_token", "")
 
-    host             = args.host or bridge_cfg.get("host", "192.168.1.100")
-    command_port     = int(bridge_cfg.get("command_port", 9000))
-    serial_log_port  = int(bridge_cfg.get("serial_log_port", 9001))
-    auth_token       = bridge_cfg.get("auth_token", "")
+    if args.list_devices:
+        for name, dev in (cfg.get("devices") or {}).items():
+            dev = dev or {}
+            print(f"{name:<12} host={dev.get('host', args.host or bridge_cfg.get('host', ''))} "
+                  f"command_port={dev.get('command_port')} serial_log_port={dev.get('serial_log_port')}")
+        sys.exit(0)
 
     # Load sequence
-    steps = load_sequence(args.sequence)
+    steps, seq_device = load_sequence(args.sequence)
+    device = args.device or seq_device
+    try:
+        host, command_port, serial_log_port = resolve_endpoint(cfg, device, args.host)
+    except KeyError as exc:
+        parser.error(exc.args[0])
+
     log.info("Loaded %d step(s) from %s", len(steps), args.sequence)
-    log.info("Bridge host: %s:%d", host, command_port)
+    log.info("Bridge host: %s:%d (serial log %d)%s", host, command_port, serial_log_port,
+             f" device={device}" if device else "")
 
     # Run
     runner = SequenceRunner(
@@ -537,6 +564,7 @@ if __name__ == "__main__":
         command_port=command_port,
         serial_log_port=serial_log_port,
         auth_token=auth_token,
+        timeouts=timeouts,
     )
     success = runner.run(steps)
     sys.exit(0 if success else 1)

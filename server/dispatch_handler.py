@@ -30,7 +30,9 @@ The TAC device serial number is resolved in this order:
 
 import logging
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 log = logging.getLogger("bridge.dispatch_handler")
@@ -38,6 +40,11 @@ log = logging.getLogger("bridge.dispatch_handler")
 # Import TacDebugBoard from debugboard.py (same server/ directory)
 sys.path.insert(0, str(Path(__file__).parent))
 from debugboard import TacDebugBoard  # noqa: E402
+
+# The TACDev library is shared by every device served by this process and is
+# not known to be thread-safe, so serialise all TAC access (open → action →
+# close).  post_action_sleep runs outside the lock so boards wait in parallel.
+_TAC_LOCK = threading.Lock()
 
 
 # ---------------------------------------------------------------------------
@@ -67,11 +74,16 @@ class DispatchHandler:
             )
         return serial
 
-    def _open(self, serial: str) -> TacDebugBoard:
-        """Create and open a TacDebugBoard for the given serial number."""
-        board = TacDebugBoard()
-        board.open_connection(serial)
-        return board
+    @contextmanager
+    def _board(self, serial: str):
+        """Open a TacDebugBoard for *serial* under the TAC lock, close on exit."""
+        with _TAC_LOCK:
+            board = TacDebugBoard()
+            board.open_connection(serial)
+            try:
+                yield board
+            finally:
+                board.close_connection()
 
     def _ok(self, msg: str) -> dict:
         return {"status": "ok", "stdout": msg, "stderr": ""}
@@ -133,8 +145,8 @@ class DispatchHandler:
 
     def _list_devices(self, payload: dict) -> dict:
         log.info("TAC list devices")
-        board = TacDebugBoard()
-        devices = board.list_devices()
+        with _TAC_LOCK:
+            devices = TacDebugBoard().list_devices()
         lines = [
             f"[{d['index']}] serial={d['serial_number']}  port={d['port_name']}"
             for d in devices
@@ -151,12 +163,9 @@ class DispatchHandler:
         serial  = self._resolve_serial(payload)
         sleep_s = float(payload.get("sleep", self._sleep))
         log.info("TAC power OFF – serial=%s", serial)
-        board = self._open(serial)
-        try:
+        with self._board(serial) as board:
             board.set_power(False)      # PowerOffButton + sleep(2) inside
             board.set_usb(False)
-        finally:
-            board.close_connection()
         time.sleep(sleep_s)
         return self._ok(f"Serial {serial}: power OFF done. Slept {sleep_s}s.")
 
@@ -164,12 +173,9 @@ class DispatchHandler:
         serial  = self._resolve_serial(payload)
         sleep_s = float(payload.get("sleep", self._sleep))
         log.info("TAC power ON – serial=%s", serial)
-        board = self._open(serial)
-        try:
+        with self._board(serial) as board:
             board.set_power(True)       # PowerOnButton + sleep(4) inside
             board.set_usb(True)
-        finally:
-            board.close_connection()
         time.sleep(sleep_s)
         return self._ok(f"Serial {serial}: power ON done. Slept {sleep_s}s.")
 
@@ -179,23 +185,17 @@ class DispatchHandler:
         log.info("TAC power CYCLE – serial=%s", serial)
 
         # power off
-        board = self._open(serial)
-        try:
+        with self._board(serial) as board:
             board.set_power(False)
             board.set_usb(False)
-        finally:
-            board.close_connection()
 
         log.info("Powered off – sleeping %.1f s", sleep_s)
         time.sleep(sleep_s)
 
         # power on
-        board = self._open(serial)
-        try:
+        with self._board(serial) as board:
             board.set_power(True)
             board.set_usb(True)
-        finally:
-            board.close_connection()
 
         log.info("Powered on – sleeping %.1f s", sleep_s)
         time.sleep(sleep_s)
@@ -208,11 +208,8 @@ class DispatchHandler:
         serial  = self._resolve_serial(payload)
         sleep_s = float(payload.get("sleep", self._sleep))
         log.info("TAC boot EDL – serial=%s", serial)
-        board = self._open(serial)
-        try:
+        with self._board(serial) as board:
             board.set_qdl(True)         # BootToEDLButton + sleep(2) inside
-        finally:
-            board.close_connection()
         time.sleep(sleep_s)
         return self._ok(f"Serial {serial}: boot to EDL done. Slept {sleep_s}s.")
 
@@ -220,11 +217,8 @@ class DispatchHandler:
         serial  = self._resolve_serial(payload)
         sleep_s = float(payload.get("sleep", self._sleep))
         log.info("TAC boot fastboot – serial=%s", serial)
-        board = self._open(serial)
-        try:
+        with self._board(serial) as board:
             board.set_fastboot(True)    # BootToFastBootButton + sleep(2) inside
-        finally:
-            board.close_connection()
         time.sleep(sleep_s)
         return self._ok(f"Serial {serial}: boot to fastboot done. Slept {sleep_s}s.")
 
@@ -235,10 +229,7 @@ class DispatchHandler:
         serial = self._resolve_serial(payload)
         state  = bool(raw)
         log.info("TAC set USB %s – serial=%s", "ON" if state else "OFF", serial)
-        board = self._open(serial)
-        try:
+        with self._board(serial) as board:
             board.set_usb(state)
-        finally:
-            board.close_connection()
         label = "enabled" if state else "disabled"
         return self._ok(f"Serial {serial}: USB {label}.")

@@ -1,16 +1,5 @@
-# Python bytecode
-*.pyc
-*.pyo
 __pycache__/
+*.pyc
 
-# Logs
-*.log
-
-# Virtual environments
-.venv/
-venv/
-env/
-
-# OS
-.DS_Store
-Thumbs.db
+# generated per-commit sequences from bisect_runner.py
+client/sequence/bisect/tmp/

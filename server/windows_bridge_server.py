@@ -97,6 +97,78 @@ def load_config(path: str) -> dict:
     return defaults
 
 
+# Per-device sections: top-level values act as shared defaults, each entry
+# under ``devices:`` may override any key inside them.
+DEVICE_SECTIONS = ("adb", "fastboot", "serial", "tacdev")
+
+
+def build_device_configs(cfg: dict) -> list[dict]:
+    """
+    Expand the ``devices:`` list into one full config dict per device.
+
+    Each returned dict has the same shape as the legacy single-device config
+    (server/adb/fastboot/serial/tacdev) plus a ``name`` key, so the existing
+    handlers can consume it unchanged.  When ``devices:`` is absent, the
+    top-level config is returned as a single device named "default".
+    """
+    devices = cfg.get("devices")
+    if not devices:
+        single = dict(cfg)
+        single["name"] = "default"
+        return [single]
+
+    result = []
+    for idx, dev in enumerate(devices):
+        if not isinstance(dev, dict):
+            raise ValueError(f"devices[{idx}] must be a mapping")
+        if not dev.get("enabled", True):
+            continue
+
+        name = str(dev.get("name") or f"device{idx}")
+        dev_cfg = {"name": name, "server": dict(cfg["server"])}
+
+        for key in ("command_port", "serial_log_port"):
+            if key not in dev:
+                raise ValueError(f"Device '{name}': '{key}' is required")
+            dev_cfg["server"][key] = int(dev[key])
+
+        for section in DEVICE_SECTIONS:
+            merged = dict(cfg.get(section) or {})
+            merged.update(dev.get(section) or {})
+            dev_cfg[section] = merged
+
+        # Avoid several devices appending to the same serial log file
+        if "log_file" not in (dev.get("serial") or {}):
+            dev_cfg["serial"]["log_file"] = f"serial_output_{name}.log"
+
+        result.append(dev_cfg)
+
+    _validate_devices(result)
+    return result
+
+
+def _validate_devices(devices: list[dict]):
+    """Reject duplicate names, TCP ports, COM ports and TAC VTP numbers."""
+    seen: dict[str, str] = {}
+
+    def claim(kind: str, value, owner: str):
+        if value in ("", None):
+            return
+        key = f"{kind}:{str(value).lower()}"
+        if key in seen:
+            raise ValueError(f"Duplicate {kind} '{value}' used by '{seen[key]}' and '{owner}'")
+        seen[key] = owner
+
+    for dev in devices:
+        name = dev["name"]
+        claim("device name", name, name)
+        claim("TCP port", dev["server"]["command_port"], name)
+        claim("TCP port", dev["server"]["serial_log_port"], name)
+        claim("serial port", dev["serial"].get("port"), name)
+        claim("serial log file", dev["serial"].get("log_file"), name)
+        claim("TAC vtp_number", dev["tacdev"].get("vtp_number"), name)
+
+
 # ---------------------------------------------------------------------------
 # Command server (port 9000)
 # ---------------------------------------------------------------------------
@@ -107,6 +179,7 @@ class CommandServer:
     def __init__(self, cfg: dict, handler: CommandHandler):
         self._cfg = cfg
         self._handler = handler
+        self._log = logging.getLogger(f"bridge_server.{cfg.get('name', 'default')}")
         self._auth_token = cfg["server"].get("auth_token", "")
         self._active_clients = 0
         self._max_clients = int(cfg["server"].get("max_clients", 5))
@@ -119,10 +192,10 @@ class CommandServer:
         writer: asyncio.StreamWriter,
     ):
         peer = writer.get_extra_info("peername")
-        log.info("Command client connected: %s", peer)
+        self._log.info("Command client connected: %s", peer)
 
         if self._active_clients >= self._max_clients:
-            log.warning("Max clients reached – rejecting %s", peer)
+            self._log.warning("Max clients reached – rejecting %s", peer)
             writer.write(
                 json.dumps({"status": "error", "stderr": "Server busy – max clients reached"}).encode()
                 + b"\n"
@@ -142,11 +215,11 @@ class CommandServer:
                     else:
                         raw = await asyncio.wait_for(reader.readline(), timeout=self._idle_timeout)
                 except asyncio.TimeoutError:
-                    log.info("Command client %s idle timeout", peer)
+                    self._log.info("Command client %s idle timeout", peer)
                     break
 
                 if not raw:
-                    log.info("Command client %s disconnected", peer)
+                    self._log.info("Command client %s disconnected", peer)
                     break
 
                 try:
@@ -175,7 +248,7 @@ class CommandServer:
                     continue
 
                 # ---- Dispatch command ---------------------------------------
-                log.info("Request from %s: type=%s id=%s", peer, request.get("type"), req_id)
+                self._log.info("Request from %s: type=%s id=%s", peer, request.get("type"), req_id)
                 result = await asyncio.get_running_loop().run_in_executor(
                     None, self._handler.dispatch, request
                 )
@@ -184,9 +257,9 @@ class CommandServer:
                 await writer.drain()
 
         except ConnectionResetError:
-            log.info("Command client %s reset connection", peer)
+            self._log.info("Command client %s reset connection", peer)
         except Exception:  # noqa: BLE001
-            log.exception("Error handling command client %s", peer)
+            self._log.exception("Error handling command client %s", peer)
         finally:
             self._active_clients -= 1
             try:
@@ -194,7 +267,7 @@ class CommandServer:
                 await writer.wait_closed()
             except Exception:  # noqa: BLE001
                 pass
-            log.info("Command client %s disconnected (active=%d)", peer, self._active_clients)
+            self._log.info("Command client %s disconnected (active=%d)", peer, self._active_clients)
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +280,7 @@ class SerialLogServer:
     def __init__(self, cfg: dict, serial_mgr: SerialLogManager):
         self._cfg = cfg
         self._serial_mgr = serial_mgr
+        self._log = logging.getLogger(f"bridge_server.{cfg.get('name', 'default')}")
         self._auth_token = cfg["server"].get("auth_token", "")
 
     async def handle_client(
@@ -215,7 +289,7 @@ class SerialLogServer:
         writer: asyncio.StreamWriter,
     ):
         peer = writer.get_extra_info("peername")
-        log.info("Serial log client connected: %s", peer)
+        self._log.info("Serial log client connected: %s", peer)
 
         # Optional auth handshake
         if self._auth_token:
@@ -232,13 +306,13 @@ class SerialLogServer:
                 writer.write(json.dumps({"status": "ok", "message": "Authenticated"}).encode() + b"\n")
                 await writer.drain()
             except Exception as exc:  # noqa: BLE001
-                log.warning("Serial auth failed for %s: %s", peer, exc)
+                self._log.warning("Serial auth failed for %s: %s", peer, exc)
                 writer.close()
                 return
 
         # Subscribe to serial log stream
         queue = await self._serial_mgr.subscribe()
-        log.info("Serial log client %s subscribed", peer)
+        self._log.info("Serial log client %s subscribed", peer)
 
         try:
             while True:
@@ -264,9 +338,9 @@ class SerialLogServer:
                 await writer.drain()
 
         except (ConnectionResetError, BrokenPipeError):
-            log.info("Serial log client %s disconnected", peer)
+            self._log.info("Serial log client %s disconnected", peer)
         except Exception:  # noqa: BLE001
-            log.exception("Error streaming to serial log client %s", peer)
+            self._log.exception("Error streaming to serial log client %s", peer)
         finally:
             await self._serial_mgr.unsubscribe(queue)
             try:
@@ -274,66 +348,73 @@ class SerialLogServer:
                 await writer.wait_closed()
             except Exception:  # noqa: BLE001
                 pass
-            log.info("Serial log client %s cleaned up", peer)
+            self._log.info("Serial log client %s cleaned up", peer)
 
 
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
-async def main(config_path: str):
+async def main(config_path: str, only_devices: list[str] | None = None):
     cfg = load_config(config_path)
-
     host = cfg["server"]["host"]
-    cmd_port = int(cfg["server"]["command_port"])
-    serial_port = int(cfg["server"]["serial_log_port"])
 
-    # Instantiate shared components
-    cmd_handler = CommandHandler(cfg)
-    serial_mgr = SerialLogManager(cfg)
-    cmd_server = CommandServer(cfg, cmd_handler)
-    serial_log_server = SerialLogServer(cfg, serial_mgr)
+    devices = build_device_configs(cfg)
+    if only_devices:
+        unknown = set(only_devices) - {d["name"] for d in devices}
+        if unknown:
+            raise SystemExit(f"Unknown/disabled device(s): {', '.join(sorted(unknown))}")
+        devices = [d for d in devices if d["name"] in only_devices]
+    if not devices:
+        raise SystemExit("No enabled devices in config")
 
-    # Start serial reader
-    await serial_mgr.start()
+    # One CommandHandler + SerialLogManager + TCP port pair per device
+    serial_mgrs: list[SerialLogManager] = []
+    tcp_servers: list[asyncio.AbstractServer] = []
+    try:
+        for dev in devices:
+            cmd_server = CommandServer(dev, CommandHandler(dev))
+            serial_mgr = SerialLogManager(dev)
+            serial_log_server = SerialLogServer(dev, serial_mgr)
 
-    # Start TCP servers
-    command_srv = await asyncio.start_server(
-        cmd_server.handle_client, host, cmd_port
-    )
-    serial_srv = await asyncio.start_server(
-        serial_log_server.handle_client, host, serial_port
-    )
+            await serial_mgr.start()
+            serial_mgrs.append(serial_mgr)
 
-    tac_cfg = cfg.get("tacdev", {})
-    adb_serial = cfg["adb"].get("device_serial", "") or "(any)"
-    fb_serial = cfg["fastboot"].get("device_serial", "") or "(any)"
+            tcp_servers.append(await asyncio.start_server(
+                cmd_server.handle_client, host, int(dev["server"]["command_port"])
+            ))
+            tcp_servers.append(await asyncio.start_server(
+                serial_log_server.handle_client, host, int(dev["server"]["serial_log_port"])
+            ))
 
-    log.info("=" * 60)
-    log.info("Windows Bridge Server started")
-    log.info("  Command port      : %s:%d", host, cmd_port)
-    log.info("  Serial log port   : %s:%d", host, serial_port)
-    log.info("  Serial UART port  : %s @ %s baud", cfg["serial"]["port"], cfg["serial"]["baudrate"])
-    log.info("  ADB device serial : %s", adb_serial)
-    log.info("  Fastboot serial   : %s", fb_serial)
-    log.info("  TACDev enabled    : %s", tac_cfg.get("enabled", True))
-    log.info("  TACDev VTP number : %s", tac_cfg.get("vtp_number", "") or "(not set – using device index)")
-    log.info("  TACDev device #   : %s", tac_cfg.get("device_number", 0))
-    log.info("  TACDev sleep      : %s s", tac_cfg.get("post_action_sleep", 5))
-    log.info("  Auth required     : %s", bool(cfg["server"].get("auth_token")))
-    log.info("=" * 60)
+        log.info("=" * 60)
+        log.info("Windows Bridge Server started – %d device(s)", len(devices))
+        log.info("  Listen host       : %s", host)
+        log.info("  Auth required     : %s", bool(cfg["server"].get("auth_token")))
+        for dev in devices:
+            tac_cfg = dev.get("tacdev", {})
+            log.info("-" * 60)
+            log.info("  Device            : %s", dev["name"])
+            log.info("  Command port      : %d", int(dev["server"]["command_port"]))
+            log.info("  Serial log port   : %d", int(dev["server"]["serial_log_port"]))
+            log.info("  Serial UART port  : %s @ %s baud", dev["serial"]["port"], dev["serial"]["baudrate"])
+            log.info("  Serial log file   : %s", dev["serial"].get("log_file"))
+            log.info("  ADB device serial : %s", dev["adb"].get("device_serial", "") or "(any)")
+            log.info("  Fastboot serial   : %s", dev["fastboot"].get("device_serial", "") or "(any)")
+            log.info("  TACDev enabled    : %s", tac_cfg.get("enabled", True))
+            log.info("  TACDev VTP number : %s", tac_cfg.get("vtp_number", "") or "(not set)")
+            log.info("  TACDev sleep      : %s s", tac_cfg.get("post_action_sleep", 5))
+        log.info("=" * 60)
 
-    async with command_srv, serial_srv:
-        try:
-            await asyncio.gather(
-                command_srv.serve_forever(),
-                serial_srv.serve_forever(),
-            )
-        except asyncio.CancelledError:
-            pass
-        finally:
+        await asyncio.gather(*(srv.serve_forever() for srv in tcp_servers))
+    except asyncio.CancelledError:
+        pass
+    finally:
+        for srv in tcp_servers:
+            srv.close()
+        for serial_mgr in serial_mgrs:
             await serial_mgr.stop()
-            log.info("Bridge server shut down")
+        log.info("Bridge server shut down")
 
 
 if __name__ == "__main__":
@@ -343,9 +424,15 @@ if __name__ == "__main__":
         default=str(Path(__file__).parent / "config.yaml"),
         help="Path to config.yaml (default: config.yaml in same directory)",
     )
+    parser.add_argument(
+        "--device",
+        action="append",
+        default=None,
+        help="Only serve the named device from 'devices:' (repeatable). Default: all enabled devices",
+    )
     args = parser.parse_args()
 
     try:
-        asyncio.run(main(args.config))
+        asyncio.run(main(args.config, args.device))
     except KeyboardInterrupt:
         log.info("Interrupted by user")

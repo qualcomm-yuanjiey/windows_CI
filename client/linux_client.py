@@ -51,6 +51,29 @@ class BridgeClientError(Exception):
     """Raised when the bridge server returns an error or the connection fails."""
 
 
+def resolve_endpoint(cfg: dict, device: str = "", host: str = "") -> tuple:
+    """
+    Return ``(host, command_port, serial_log_port)`` for a board.
+
+    ``cfg`` is the parsed client config.yaml.  When ``device`` is given, its
+    entry under ``devices:`` overrides the ``bridge:`` defaults.  A non-empty
+    ``host`` argument (e.g. from ``--host``) always wins.
+    Raises ``KeyError`` if ``device`` is not listed in ``devices:``.
+    """
+    bridge = cfg.get("bridge") or {}
+    ep = {
+        "host": bridge.get("host", "192.168.1.100"),
+        "command_port": bridge.get("command_port", 9000),
+        "serial_log_port": bridge.get("serial_log_port", 9001),
+    }
+    if device:
+        devices = cfg.get("devices") or {}
+        if device not in devices:
+            raise KeyError(f"Unknown device '{device}'. Known: {', '.join(devices) or '(none)'}")
+        ep.update(devices[device] or {})
+    return host or ep["host"], int(ep["command_port"]), int(ep["serial_log_port"])
+
+
 class BridgeClient:
     """
     Synchronous TCP client for the Windows Bridge Server command port.
