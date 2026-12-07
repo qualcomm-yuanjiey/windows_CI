@@ -31,7 +31,10 @@ serial:
   bytesize: 8
   parity: "N"               # N=None, E=Even, O=Odd
   stopbits: 1
-  timeout: 1                # Read timeout in seconds
+  timeout: 1                # Read timeout in seconds – also how long a prompt without
+                            # a trailing newline (e.g. "/ # ") waits before it is sent
+                            # to UART console clients
+  line_ending: "\r"         # Appended by uart_write (the Enter key); use "\n" if needed
   log_file: "serial_output.log"   # Local log file on the Windows machine
                                   # (per device default: serial_output_<name>.log)
 

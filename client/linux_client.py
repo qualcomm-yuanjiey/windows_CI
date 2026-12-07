@@ -280,6 +280,26 @@ class BridgeClient:
         return self._send("shell", {"command": command, "timeout": timeout})
 
     # ------------------------------------------------------------------
+    # UART console
+    # ------------------------------------------------------------------
+
+    def uart_write(self, data: str, newline: bool = True) -> dict:
+        """
+        Type into the board's UART console (no ADB needed).
+
+        Parameters
+        ----------
+        data : str
+            Text to send.  Control characters are allowed, e.g. ``"\\x03"`` (Ctrl+C).
+        newline : bool
+            Append the server's ``serial.line_ending`` (default ``"\\r"``).
+
+        The board's echo and output arrive on the serial log port; use
+        ``uart_console.UartConsole.exec()`` to send a command and collect them.
+        """
+        return self._send("uart_write", {"data": data, "newline": newline})
+
+    # ------------------------------------------------------------------
     # TACDev – helpers
     # ------------------------------------------------------------------
 

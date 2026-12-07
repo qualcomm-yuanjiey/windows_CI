@@ -1,6 +1,6 @@
 # 嵌入式设备自动化框架 — 使用手册
 
-本框架让运行在 **Linux 机器**上的脚本或 LLM Agent，通过 TCP 远程控制连接到 **Windows 机器**的嵌入式设备，支持 ADB 命令、fastboot 命令、TAC 电源控制以及串口日志实时采集。
+本框架让运行在 **Linux 机器**上的脚本或 LLM Agent，通过 TCP 远程控制连接到 **Windows 机器**的嵌入式设备，支持 ADB 命令、fastboot 命令、TAC 电源控制、串口日志实时采集，以及通过 UART 串口直接与板子 shell 交互。一个 Bridge Server 可同时服务**多块板**，多个序列可并发执行（见 [第 8 章](#8-多设备并发--一台-windows-同时测试多块板)）。
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -9,7 +9,7 @@
 │  BridgeClient (client/linux_client.py)                      │
 │  SerialLogReceiver (client/serial_log_receiver.py)          │
 └──────────────────────┬──────────────────────────────────────┘
-                       │  TCP 9000（命令）/ TCP 9001（串口流）
+                       │  TCP 9000（命令）/ TCP 9001（串口流）  ← 每块板一对端口
 ┌──────────────────────┼──────────────────────────────────────┐
 │                    Windows 机器                              │
 │  windows_bridge_server.py                                   │
@@ -31,8 +31,9 @@
 5. [cycle-log 模式 — 掉电重启并采集串口日志](#5-cycle-log-模式--掉电重启并采集串口日志)
 6. [sequence_runner — 自动化刷机序列](#6-sequence_runner--自动化刷机序列)
 7. [bisect_runner — 二分查找问题提交](#7-bisect_runner--二分查找问题提交)
-8. [配置文件说明](#8-配置文件说明)
-9. [常见问题](#9-常见问题)
+8. [多设备并发 — 一台 Windows 同时测试多块板](#8-多设备并发--一台-windows-同时测试多块板)
+9. [配置文件说明](#9-配置文件说明)
+10. [常见问题](#10-常见问题)
 
 ---
 
@@ -98,6 +99,8 @@ Windows Bridge Server started
 ```
 
 > **防火墙**：在 Windows 防火墙中放行 TCP 入站端口 9000 和 9001。
+
+> **多块板**：在 `server/config.yaml` 的 `devices:` 中配置后，同一条命令会为每块板各开一对端口；用 `--device <名称>` 只启动部分板子。详见 [第 8 章](#8-多设备并发--一台-windows-同时测试多块板)。
 
 ---
 
@@ -318,6 +321,8 @@ python client/sequence_runner.py --host 10.64.68.116
 | `--host` | `192.168.1.100` | Windows Bridge Server IP |
 | `--sequence` | `client/sequence/base/sequence.yaml` | 序列配置文件路径 |
 | `--config` | `client/config.yaml` | 客户端配置文件路径 |
+| `--device` | 序列文件中的 `device:` | 目标板名（`client/config.yaml` 的 `devices:`），决定连接哪组端口 |
+| `--list-devices` | — | 列出 `client/config.yaml` 中的板子后退出 |
 python client/sequence_runner.py --host 10.64.68.116 --sequence client/sequence/base/sequence_reboot_uart.yaml
 
 ### 6.2 序列文件目录结构
@@ -326,7 +331,10 @@ python client/sequence_runner.py --host 10.64.68.116 --sequence client/sequence/
 client/sequence/
 ├── base/
 │   ├── sequence.yaml                    # 默认刷机序列（含编译）
-│   └── sequence_without_compile.yaml    # 不含编译步骤
+│   ├── sequence_without_compile.yaml    # 不含编译步骤
+│   ├── sequence_hamoa_evk.yaml          # hamoa_evk linux-next（device: hamoa_evk）
+│   └── sequence_qcs615_ride.yaml        # qcs615-ride linux-next（device: talos）
+├── drm/ edp/ pcie/           # 各模块调试序列
 └── bisect/                   # bisect_runner 自动生成的临时序列
     ├── bisect_template.yaml
     └── <commit_id>.yaml   # 每个被测提交自动生成
@@ -366,6 +374,7 @@ client/sequence/
 | `linux_shell` | 在 **Linux 客户端本地**执行 bash 命令 | `command`, `timeout` |
 | `wait` | 等待固定秒数 | `seconds` |
 | `ping` | 检查 Bridge Server 连通性 | — |
+| `uart_cmd` | 通过 **UART 串口**向板子输入命令并检查输出（不需要 ADB），见 [8.6](#86-uart-shell--直接通过串口与板子交互不需要-adb) | `command`, `expect`, `timeout`, `save` |
 
 > **注意**：`windows_shell` 通过 Bridge Server 转发到 Windows 的 `cmd.exe` 执行；`linux_shell` 直接在本地 `/bin/bash` 中执行，不经过网络。
 
@@ -462,6 +471,7 @@ python client/bisect_runner.py --host 10.64.68.116
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
 | `--host` | 必填 | Windows Bridge Server IP |
+| `--device` | — | 目标板名（传给 `sequence_runner --device`） |
 | `--begin_commit` | 列表中最旧提交 | 已知正常的起始提交 ID |
 | `--end_commit` | 列表中最新提交 | 已知异常的结束提交 ID |
 | `--list` | — | 打印提交列表后退出 |
@@ -508,7 +518,251 @@ python client/bisect_runner.py --host 10.64.68.116 --list
 例如测试提交 `b7cce9a3884a` 时，日志保存到 `/tmp/serial_logs/b7cce9a3884a_serial_log`。
 
 ---
-## 8. 配置文件说明
+## 8. 多设备并发 — 一台 Windows 同时测试多块板
+
+一个 `windows_bridge_server.py` 进程可以同时服务多块板。`server/config.yaml` 的 `devices:` 里每块板有自己的**命令端口 / 串口流端口 / COM 口 / TAC VTP**，Linux 端用 `--device <板名>` 选择要操作的板子。多个 `sequence_runner` 可以同时运行，编译、刷机、上下电、串口采集互不干扰。
+
+```
+ Linux 机器                                   Windows 机器 (windows_bridge_server.py)
+ ┌──────────────────────────────┐            ┌──────────────────────────────────────────┐
+ │ sequence_runner --device     │ TCP 9010 → │ hamoa_evk  CommandHandler → TAC FTBVBWW0 │
+ │   hamoa_evk                  │ TCP 9011 ← │            SerialLogManager ← COM12      │
+ │ sequence_runner --device     │ TCP 9020 → │ talos      CommandHandler → TAC 98000207…│
+ │   talos                      │ TCP 9021 ← │            SerialLogManager ← COM6       │
+ └──────────────────────────────┘            │  共用：_TAC_LOCK（TACDev 库串行访问）      │
+                                             └──────────────────────────────────────────┘
+```
+
+### 8.1 配置
+
+**server/config.yaml（Windows 端）** — 顶层的 `adb` / `fastboot` / `serial` / `tacdev` 是公共默认值，每块板可以覆盖任意字段：
+
+```yaml
+devices:
+  - name: hamoa_evk
+    enabled: true
+    command_port: 9010
+    serial_log_port: 9011
+    adb:      { device_serial: "" }      # 多块板都接 USB 时必须填，否则 adb 报 "more than one device"
+    fastboot: { device_serial: "" }
+    serial:   { port: "COM12" }          # 串口日志文件默认 serial_output_<name>.log
+    tacdev:   { vtp_number: "FTBVBWW0" }
+
+  - name: talos
+    enabled: true
+    command_port: 9020
+    serial_log_port: 9021
+    serial:   { port: "COM6" }
+    tacdev:   { vtp_number: "9800020711120224" }
+```
+
+启动时会校验：板名、TCP 端口、COM 口、串口日志文件、TAC VTP 号都不能重复。
+
+**client/config.yaml（Linux 端）** — 板名到端口的映射，必须与 server 一致：
+
+```yaml
+bridge:
+  host: "10.64.68.116"        # 也可以每次用 --host 指定
+
+devices:
+  hamoa_evk:  { command_port: 9010, serial_log_port: 9011 }
+  talos:      { command_port: 9020, serial_log_port: 9021 }
+  # 可选：某块板在另一台 Windows 上时加 host: "x.x.x.x"
+```
+
+### 8.2 启动 Bridge Server
+
+```cmd
+:: 启动所有 enabled: true 的板子
+python server/windows_bridge_server.py
+
+:: 只启动部分板子（可重复）
+python server/windows_bridge_server.py --device hamoa_evk --device talos
+```
+
+启动输出中每块板一段：
+
+```
+Windows Bridge Server started – 2 device(s)
+------------------------------------------------------------
+  Device            : hamoa_evk
+  Command port      : 9010
+  Serial log port   : 9011
+  Serial UART port  : COM12 @ 115200 baud
+  TACDev VTP number : FTBVBWW0
+------------------------------------------------------------
+  Device            : talos
+  Command port      : 9020
+  ...
+```
+
+> **防火墙**：放行所有板子的端口（如 9010/9011/9020/9021）。
+
+### 8.3 执行
+
+```bash
+# 查看 client/config.yaml 中定义的板子
+python client/sequence_runner.py --list-devices
+
+# 指定板子运行
+python client/sequence_runner.py --host 10.64.68.116 --device talos \
+    --sequence client/sequence/base/sequence_qcs615_ride.yaml
+
+# 板子专用序列在文件顶部写了 device:，可省略 --device（命令行 --device 优先）
+python client/sequence_runner.py --host 10.64.68.116 \
+    --sequence client/sequence/base/sequence_hamoa_evk.yaml
+```
+
+**两块板同时跑**（两个终端各跑一个，或在一个脚本里后台并行）：
+
+```bash
+cd client
+python3 sequence_runner.py --host 10.64.68.116 --sequence sequence/base/sequence_hamoa_evk.yaml   > /tmp/hamoa.txt 2>&1 &
+python3 sequence_runner.py --host 10.64.68.116 --sequence sequence/base/sequence_qcs615_ride.yaml > /tmp/talos.txt 2>&1 &
+wait
+```
+
+其它工具同样支持 `--device`：
+
+```bash
+python client/bisect_runner.py --host 10.64.68.116 --device hamoa_evk --begin_commit <good> --end_commit <bad>
+python example_agent.py --host 10.64.68.116 --device talos --mode debug --tac-action cycle
+```
+
+板子专用序列：
+
+| 序列 | device | 编译树 | 输出目录 / 刷机脚本 |
+|------|--------|--------|---------------------|
+| `sequence_hamoa_evk.yaml` | `hamoa_evk` | `linux-sheepdog/linux-next-hamoa-evk` | `images/hamoa-iot-evk/` · `hamoa-evk_shell246.bat`（EDL COM14） |
+| `sequence_qcs615_ride.yaml` | `talos` | `linux-sheepdog/linux-next-qcs615-ride` | `images/qcs615/` · `talos_shell246.bat`（EDL COM32） |
+
+### 8.4 并发是如何隔离 / 加锁的
+
+| 资源 | 冲突风险 | 处理方式 |
+|------|----------|----------|
+| 命令 / 串口连接 | — | 每块板独立的 TCP 端口、`CommandHandler`、`SerialLogManager`，天然隔离 |
+| TACDev 库 | 多块板共用一个 TACDev 库，且不确定是否线程安全 | `server/dispatch_handler.py` 的全局 `_TAC_LOCK`（`threading.Lock`）把每次 **打开设备 → 按键动作 → 关闭** 串行化；动作后的 `post_action_sleep` 在锁外执行，两块板的等待时间可以重叠 |
+| 编译产物 | sheepdog 默认把 `ramdisk/`（先 rmtree 再解包）、`ramdisk.gz`、`boot.img`、`images/efi.bin`、`dtb.bin` 写到同一个 workspace，并发时会互相覆盖、刷错镜像 | **不加锁，按板子分目录**：`sheepdog-slave.py --out-dir images/<board>` 把所有输出写进各自目录，`efi_image.sh --ramdisk/--output` 同理；刷机 bat 直接从 `images/<board>/` 取镜像。只读输入（`upstream_adb_ramdisk.gz`、`firmware/`、`efi_dir/*.efi`）可安全共享 |
+| 刷机 | — | 每块板进 EDL 后是不同的 QDLoader COM 口（hamoa COM14、talos COM32），写在各自 bat 中，可同时刷 |
+| adb / fastboot | 多块板同时接 USB 时，不指定 serial 会报 "more than one device" 或操作错板子 | 在 `server/config.yaml` 每块板填写 `adb.device_serial` / `fastboot.device_serial` |
+
+**如何确认没有串板**：编译后每棵树的 `include/generated/utsversion.h` 中的 `UTS_VERSION`（build 号 + 编译时间），应与对应板子串口日志中 `Linux version ... #N SMP ... <时间>` 完全一致：
+
+```bash
+grep UTS_VERSION linux-sheepdog/linux-next-qcs615-ride/include/generated/utsversion.h
+grep -a "Linux version" /tmp/serial_logs/qcs615_ride_linux_next.log
+```
+
+### 8.5 注意事项
+
+- **bat 的返回码只取最后一条命令**：若第一条 emmcdl（刷 efi）失败而第二条（dtb）成功，`flash_image` 仍会判为 OK。建议在每条 emmcdl 后加 `|| exit /b 1`。
+- **`power_off` 是按键语义**：板子已关机时执行 `PowerOffButton` 可能反而把它开机，后面紧跟 `boot_edl` / `power_on` 时不影响流程。
+- **不要用 `mode COMxx` 检查 EDL 口**：QDLoader 9008 口在 `mode` 中会显示 "not currently available"，用 PowerShell `Get-CimInstance Win32_PnPEntity` 查看。
+- **改了 server 代码要重启 server**：Windows 的 Z: 盘就是这份代码，重启 `windows_bridge_server.py` 即生效；运行中的序列会断开，先等序列结束。
+
+### 8.6 UART shell — 直接通过串口与板子交互（不需要 ADB）
+
+`client/uart_console.py` 通过 Bridge Server 向板子的 UART 输入命令（命令端口的 `uart_write` 请求，写入 server 已打开的 COM 口），并从串口流端口读回回显和输出。只要板子在 UART 上有控制台（UEFI shell、U-Boot、initramfs、Linux 登录）就能用，**不依赖 ADB / USB**。多块板可以在同一个会话里同时打开，并选择输入发往哪块板。
+
+**交互模式**
+
+```bash
+# 单块板
+python client/uart_console.py --host 10.64.68.116 --device talos
+
+# 多块板同时打开：输出带 [板名] 前缀，默认输入发往第一块板
+python client/uart_console.py --host 10.64.68.116 --device hamoa_evk --device talos
+```
+
+| 会话内命令 | 说明 |
+|------------|------|
+| `:use <板名>` / `:use all` | 选择接收输入的板子（`all` 为全部） |
+| `@<板名> <命令>` | 只把这一行发给指定板子 |
+| `:list` | 列出会话中的板子（`*` 为当前接收输入的板子） |
+| `:ctrl-c`（或直接按 Ctrl+C） | 向当前板子发送 Ctrl+C |
+| `:ctrl-d` | 发送 Ctrl+D |
+| `:raw <文本>` | 发送文本但不带回车 |
+| `:quit`（或 Ctrl+D） | 退出 |
+
+```
+$ python client/uart_console.py --host 10.64.68.116 --device hamoa_evk --device talos
+UART console – boards: hamoa_evk, talos  (type :help for commands)
+uname -r
+[hamoa_evk] uname -r
+[hamoa_evk] 7.4.0-rc4-next-20261127-dirty
+[hamoa_evk] / #
+:use talos
+input → talos
+cat /proc/cmdline
+[talos] cat /proc/cmdline
+[talos] console=ttyMSM0,115200n8 root=PARTLABEL=rootfs ...
+@hamoa_evk dmesg | tail -3
+```
+
+**单条命令模式**（适合脚本，`--expect` 匹配到则退出码 0，否则 1）
+
+```bash
+python client/uart_console.py --host 10.64.68.116 --device talos -c "uname -a"
+
+# 等到指定输出为止
+python client/uart_console.py --host 10.64.68.116 --device talos \
+    -c "cat /proc/version" --expect "Linux version" --timeout 5
+
+# 没有固定提示符时：静默 --idle 秒后结束
+python client/uart_console.py --host 10.64.68.116 --device hamoa_evk -c "help" --expect "" --idle 2
+
+# 同一命令发给多块板（并行执行），输出按板分段
+python client/uart_console.py --host 10.64.68.116 --device hamoa_evk --device talos -c "uptime"
+
+# --rc：退出码 = 板子上命令的退出码（自动追加 "; echo __UART_RC=$?"，需要 POSIX shell）
+python client/uart_console.py --host 10.64.68.116 --device hamoa_evk --device talos -c "ls /dev/nvme0n1" --rc
+#   ===== hamoa_evk rc=0
+#   /dev/nvme0n1
+#   ===== talos rc=1
+#   ls: /dev/nvme0n1: No such file or directory
+```
+
+**在序列中使用**：动作 `uart_cmd`
+
+```yaml
+  - id: check_kernel
+    action: uart_cmd
+    params:
+      command: "cat /proc/version"
+      expect: "Linux version"        # 正则；默认是 shell 提示符 [#$>] ?$；"" 表示静默 idle 秒后结束
+      timeout: 10                    # 默认 timeouts.uart_cmd
+      save: "/tmp/serial_logs/talos_version.txt"   # 可选：输出保存到 Linux 本地
+    on_fail: continue
+
+  - id: nvme_present
+    action: uart_cmd
+    params:
+      command: "ls /dev/nvme0n1"
+      check_rc: true                 # 按板子上命令的退出码判断成功/失败（忽略 expect）
+```
+
+**Python API**
+
+```python
+from uart_console import UartConsole
+with UartConsole("talos", "10.64.68.116", 9020, 9021) as con:
+    ok, out = con.exec("uname -a")               # 默认等到 shell 提示符
+    rc, out = con.exec_rc("ls /dev/nvme0n1")     # rc = 板子上的退出码，超时为 None
+    con.send("\x03", newline=False)              # Ctrl+C
+```
+
+说明：
+
+- 回车默认发送 `\r`，可在 `server/config.yaml` 的 `serial.line_ending` 修改（每块板也可单独覆盖）。
+- 没有换行的提示符（如 `/ # `）要等 server 读串口超时（`serial.timeout`，默认 1 秒）才会送出，因此提示符会有约 1 秒延迟。
+- 输入会以 `[TX]` 记录到 Windows 上的串口日志文件 `serial_output_<板名>.log`。
+- **Ctrl+C / 作业控制**：`linux-sheepdog/upstream_adb_ramdisk.gz` 的 `init.d/98-shell` 已改为 `setsid -c sh </dev/ttyMSM0 >/dev/ttyMSM0`（console tty 从 `/sys/class/tty/console/active` 读取），shell 拥有控制终端，Ctrl+C、`cmd &`、`jobs` 都可用；`exit` 后 PID 1 会重新拉起 shell。若启动日志出现 `/bin/sh: can't access tty; job control turned off`，说明用的是旧 ramdisk，Ctrl+C 只会被回显、不会打断命令。
+- `uart_cmd` / `-c` 默认只看输出；需要判断命令是否成功时用 `check_rc: true` / `--rc`。
+- 同一块板的多个客户端可以同时输入（server 端写串口有锁），输出会广播给所有连接的客户端，包括正在 `read_uart` 采集的序列。
+
+---
+
+## 9. 配置文件说明
 
 ### server/config.yaml（Windows 端）
 
@@ -535,6 +789,13 @@ adb:
 fastboot:
   path: "fastboot"
   default_timeout: 120
+
+devices:                  # 多块板：每块板一对端口，可覆盖上面任意字段（见第 8 章）
+  - name: talos
+    command_port: 9020
+    serial_log_port: 9021
+    serial: { port: "COM6" }
+    tacdev: { vtp_number: "9800020711120224" }
 ```
 
 ### client/config.yaml（Linux 端）
@@ -547,11 +808,18 @@ bridge:
   auth_token: ""
   connect_timeout: 10
   recv_timeout: 60
+
+devices:                  # 板名 → 端口，与 server 一致；用 --device 选择
+  talos: { command_port: 9020, serial_log_port: 9021 }
+
+timeouts:                 # 各类命令的默认超时（秒），command_idle_timeout: null 表示不超时
+  command_idle_timeout: null
+  serial_recv_timeout: 3000
 ```
 
 ---
 
-## 9. 常见问题
+## 10. 常见问题
 
 **连接被拒绝（Connection refused）**
 - 确认 Windows 上 `windows_bridge_server.py` 已启动
@@ -572,6 +840,14 @@ bridge:
 - `Status: 31` 通常是第一条 emmcdl 命令完成后设备退出 EDL 模式，第二条命令找不到设备
 - 检查 `.bat` 脚本中的命令顺序和 COM 口编号
 - 在 `sequence.yaml` 中对 `shell` 步骤设置 `ignore_stderr: true`
+
+**多块板时连错板子 / 连接被拒绝**
+- `--device` 名称和端口必须与 `server/config.yaml` 的 `devices:` 一致；用 `--list-devices` 检查
+- 不带 `--device` 且序列文件中没有 `device:` 时，使用 `bridge.command_port`（默认 9000）
+- adb / fastboot 报 "more than one device"：为每块板配置 `device_serial`
+
+**windows_shell 中带引号的路径报 "The specified path is invalid"**
+- 旧版 server 把命令以列表形式交给 `cmd /c`，引号被转义为 `\"`；已修复为原样传入命令行，更新代码后重启 server
 
 **TAC 设备找不到**
 - 确认 TACDev 驱动已安装，USB 线已连接

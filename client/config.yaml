@@ -59,6 +59,7 @@ timeouts:
   fastboot_boot: 120           # fastboot boot <image>
   windows_shell: 60            # cmd.exe commands on the Windows host
   linux_shell: 60              # bash commands on this Linux client
+  uart_cmd: 10                 # uart_cmd: max seconds to wait for the expected prompt
 
   # --- Serial capture ---
   serial_recv_timeout: 3000    # Max idle seconds on the serial log socket during

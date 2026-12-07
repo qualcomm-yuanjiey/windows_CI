@@ -99,6 +99,7 @@ class CommandHandler:
     adb_pull          – pull a file from the device
     fastboot          – run any fastboot command
     shell             – run a command on the Windows host (cmd.exe)
+    uart_write        – type into the board's UART console (serial port)
 
     TACDev request types (delegated to DispatchHandler)
     --------------------------------------------------
@@ -131,6 +132,13 @@ class CommandHandler:
         from dispatch_handler import DispatchHandler  # noqa: PLC0415
         self._tac = DispatchHandler(cfg)
 
+        self._serial = None     # SerialLogManager, set via attach_serial()
+        self._line_ending = cfg.get("serial", {}).get("line_ending", "\r")
+
+    def attach_serial(self, serial_mgr) -> None:
+        """Give the handler write access to this device's UART."""
+        self._serial = serial_mgr
+
     # ------------------------------------------------------------------
     # Dispatch
     # ------------------------------------------------------------------
@@ -153,6 +161,7 @@ class CommandHandler:
             "fastboot":       self.handle_fastboot,
             "fastboot_boot":  self.handle_fastboot_boot,
             "shell":          self.handle_shell,
+            "uart_write":     self.handle_uart_write,
         }
 
         handler = handlers.get(req_type)
@@ -347,3 +356,28 @@ class CommandHandler:
         # embedded quotes as \" which cmd.exe does not understand, breaking
         # any command with a quoted path.  /s strips only the outer quotes.
         return _run(f'cmd /d /s /c "{raw}"', timeout)
+
+    # ------------------------------------------------------------------
+    # UART console
+    # ------------------------------------------------------------------
+
+    def handle_uart_write(self, payload: dict) -> dict:
+        """
+        Type into the board's UART console.
+
+        payload keys:
+          data     (str)  – text to send; control characters allowed (e.g. Ctrl+C = "\\x03")
+          newline  (bool, optional, default True) – append serial.line_ending
+        The board's output is read from the serial log port, not returned here.
+        """
+        if self._serial is None:
+            return {"status": "error", "stderr": "UART not available on this server", "stdout": "", "returncode": -1}
+        data = payload.get("data", "")
+        if payload.get("newline", True):
+            data += self._line_ending
+        log.info("UART ▶ %s %r", self._serial.port, data)
+        try:
+            n = self._serial.write(data.encode("utf-8"))
+        except RuntimeError as exc:
+            return {"status": "error", "stderr": str(exc), "stdout": "", "returncode": -1}
+        return {"status": "ok", "stdout": f"{n} byte(s) written to {self._serial.port}", "stderr": "", "returncode": 0}

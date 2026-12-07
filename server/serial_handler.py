@@ -5,6 +5,9 @@ Reads from a serial port in a background asyncio task and:
   1. Writes every line to a local log file on the Windows machine.
   2. Broadcasts each line to all connected serial-log TCP subscribers.
 
+``write()`` sends input to the board's UART shell over the same open port
+(used by the ``uart_write`` command request).
+
 The SerialLogManager is started once when the bridge server starts and
 runs for the lifetime of the process.  Clients connect to the dedicated
 ``serial_log_port`` and receive a continuous stream of newline-delimited
@@ -52,6 +55,8 @@ class SerialLogManager:
         self._reader_thread: threading.Thread | None = None
         self._dispatcher_task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._ser = None                        # open pyserial port, owned by the reader thread
+        self._write_lock = threading.Lock()     # serialise writers (several clients may type)
         log_path = Path(self._cfg.get("log_file", "serial_output.log"))
         self._log_fh = open(log_path, "a", encoding="utf-8", buffering=1)
 
@@ -104,6 +109,28 @@ class SerialLogManager:
             self._subscribers = [s for s in self._subscribers if s is not q]
         log.debug("Serial subscriber removed (total=%d)", len(self._subscribers))
 
+    @property
+    def port(self) -> str:
+        return self._cfg["port"]
+
+    def write(self, data: bytes) -> int:
+        """
+        Write raw bytes to the UART (thread-safe).  Returns the number of
+        bytes written.  Raises RuntimeError while the port is not open.
+        The board's echo/output comes back through the normal log stream.
+        """
+        with self._write_lock:
+            ser = self._ser
+            if ser is None or not ser.is_open:
+                raise RuntimeError(f"Serial port {self._cfg['port']} is not open")
+            n = ser.write(data)
+            ser.flush()
+        try:
+            self._log_fh.write(f"[{_ts()}] [TX] {data!r}\n")
+        except ValueError:
+            pass
+        return n
+
     # ------------------------------------------------------------------
     # Internal – reader thread (blocking I/O, runs in a daemon thread)
     # ------------------------------------------------------------------
@@ -140,6 +167,7 @@ class SerialLogManager:
                         "message": f"Opened {self._cfg['port']} @ {self._cfg['baudrate']} baud",
                     })
                     log.info("Serial port %s opened", self._cfg["port"])
+                    self._ser = ser
 
                 raw = ser.readline()
                 if not raw:
@@ -164,6 +192,7 @@ class SerialLogManager:
                     "timestamp": _ts(),
                     "message": str(exc),
                 })
+                self._ser = None
                 if ser and ser.is_open:
                     try:
                         ser.close()
@@ -181,6 +210,7 @@ class SerialLogManager:
                 })
                 import time; time.sleep(1)  # noqa: E702
 
+        self._ser = None
         if ser and ser.is_open:
             ser.close()
 

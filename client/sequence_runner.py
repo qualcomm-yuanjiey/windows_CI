@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from linux_client import BridgeClient, BridgeClientError, resolve_endpoint
 from serial_log_receiver import SerialLogReceiver
+from uart_console import DEFAULT_PROMPT, UartConsole
 
 logging.basicConfig(
     level=logging.INFO,
@@ -75,6 +76,7 @@ class SequenceRunner:
     wait          – sleep N seconds
     ping          – health-check bridge server
     linux_shell   – run command locally on Linux client (/bin/bash)
+    uart_cmd      – type a command into the board's UART shell (no ADB)
     """
     # NOTE: windows_shell → runs on the remote Windows host via bridge (cmd.exe)
     #       linux_shell  → runs locally on this Linux client via /bin/bash
@@ -164,6 +166,7 @@ class SequenceRunner:
             "windows_shell": self._act_windows_shell,
             "wait":          self._act_wait,
             "ping":          self._act_ping,
+            "uart_cmd":      self._act_uart_cmd,
         }
         handlers["linux_shell"] = self._act_linux_shell
         fn = handlers.get(action)
@@ -465,6 +468,47 @@ class SequenceRunner:
         except Exception as exc:
             log.error("linux_shell exception: %s", exc)
             return False
+
+    def _act_uart_cmd(self, _client, params: dict) -> bool:
+        """
+        Type a command into the board's UART console and check its output.
+
+        params: command (required), expect (regex, default shell prompt;
+        "" = stop after 'idle' silent seconds), timeout, idle, save (file
+        to write the output to on this Linux client), check_rc (fail unless
+        the command exits 0 on the board – needs a POSIX shell, ignores expect).
+        """
+        cmd = params.get("command", "")
+        if not cmd:
+            log.error("uart_cmd action requires 'command' param")
+            return False
+        expect  = params.get("expect", DEFAULT_PROMPT) or None
+        timeout = float(params.get("timeout", self._t.get("uart_cmd", 10)))
+        log.info("uart_cmd ▶ %s", cmd)
+        try:
+            with UartConsole("uart", self.host, self.command_port, self.serial_log_port,
+                             self.auth_token) as con:
+                if params.get("check_rc"):
+                    rc, output = con.exec_rc(cmd, timeout=timeout)
+                    ok = rc == 0
+                else:
+                    rc = None
+                    ok, output = con.exec(cmd, expect=expect, timeout=timeout,
+                                          idle=float(params.get("idle", 2)))
+        except (BridgeClientError, OSError) as exc:
+            log.error("uart_cmd failed: %s", exc)
+            return False
+        if output:
+            log.info("uart_cmd output:\n%s", output)
+        if params.get("save"):
+            out_path = Path(params["save"])
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(output + "\n", encoding="utf-8")
+        if not ok and params.get("check_rc"):
+            log.error("uart_cmd: exit status %s", rc if rc is not None else f"unknown (timeout {timeout:.0f}s)")
+        elif not ok:
+            log.error("uart_cmd: expect %r not seen within %.0fs", expect, timeout)
+        return ok
 
     def _act_wait(self, _client, params: dict) -> bool:
         seconds = float(params.get("seconds", 5))

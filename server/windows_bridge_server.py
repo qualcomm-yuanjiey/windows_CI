@@ -373,8 +373,10 @@ async def main(config_path: str, only_devices: list[str] | None = None):
     tcp_servers: list[asyncio.AbstractServer] = []
     try:
         for dev in devices:
-            cmd_server = CommandServer(dev, CommandHandler(dev))
+            handler = CommandHandler(dev)
             serial_mgr = SerialLogManager(dev)
+            handler.attach_serial(serial_mgr)
+            cmd_server = CommandServer(dev, handler)
             serial_log_server = SerialLogServer(dev, serial_mgr)
 
             await serial_mgr.start()
