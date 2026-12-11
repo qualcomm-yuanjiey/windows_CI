@@ -1,0 +1,156 @@
+# maili: RAM-boot linux-next-maili with CONFIG_QCOM_DSP_LOG_PROBE and dump where
+# a DSP (ADSP/CDSP) log ring buffer could be read by the kernel (DT carveouts,
+# rproc state/resource table, SMEM items, remoteproc/fastrpc debugfs).
+# compile_repo rebuilds images/maili/boot.img (includes drivers/soc/qcom/dsp_log_probe.c).
+device: maili
+
+sequence:
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/maili_dsp_log_probe.log"
+
+  - id: compile_repo
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+        python3 sheepdog-slave.py --repo-config template-slave-maili.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next-maili \
+        --compile-config defconfig --board-config maili_config.yaml --build_only --out-dir images/maili"
+      timeout: 1800
+    on_fail: abort
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_fastboot
+    action: boot_fastboot
+    params:
+      sleep: 20
+
+  - id: erase_dtbo
+    action: fastboot
+    params:
+      command: "erase dtbo_a"
+    on_fail: abort
+
+  - id: flash_dcp
+    action: fastboot
+    params:
+      command: "flash dcp_a \\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\Chip_doc\\maili\\firmware\\dcp.bin"
+      timeout: 120
+    on_fail: abort
+
+  - id: reboot_fastboot
+    action: fastboot
+    params:
+      command: "reboot bootloader"
+      timeout: 60
+
+  - id: wait_fastboot
+    action: wait
+    params:
+      seconds: 20
+
+  - id: fastboot_boot
+    action: fastboot_boot
+    params:
+      image_path: "\\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\images\\maili\\boot.img"
+      timeout: 180
+    on_fail: abort
+
+  - id: wait_shell
+    action: wait
+    params:
+      seconds: 40
+
+  - id: mount_debugfs
+    action: uart_cmd
+    params:
+      command: "mount -t debugfs none /sys/kernel/debug 2>/dev/null; grep -H . /sys/class/remoteproc/*/state; ls /dev/fastrpc* 2>&1"
+      timeout: 30
+      save: "/tmp/serial_logs/maili_dsp_debugfs.txt"
+    on_fail: continue
+
+  # SMEM / carveout state before the DSPs are started (DSP firmware is not in the initramfs)
+  - id: probe_before
+    action: uart_cmd
+    params:
+      command: "cat /sys/kernel/debug/dsp_log_probe/report"
+      timeout: 60
+      save: "/tmp/serial_logs/maili_dsp_probe_before.txt"
+    on_fail: continue
+
+  # DSP firmware lives on the board's own firmware partition (same as /tmp/maili_fw/rproc2.yaml)
+  - id: stage_fw
+    action: uart_cmd
+    params:
+      command: "dmesg -n 8; mkdir -p /mnt/m; mount -t vfat -o ro /dev/sde16 /mnt/m; F=/lib/firmware/qcom/maili; mkdir -p $F; for s in adsp adsp_dtb cdsp cdsp_dtb; do cp /mnt/m/image/$s.b* $F/; cp /mnt/m/image/$s.mdt $F/$s.mbn; done; du -sh $F"
+      timeout: 120
+    on_fail: abort
+
+  - id: start_adsp
+    action: uart_cmd
+    params:
+      command: "echo start > /sys/class/remoteproc/remoteproc2/state; sleep 40; cat /sys/class/remoteproc/remoteproc2/state"
+      timeout: 90
+    on_fail: continue
+
+  - id: start_cdsp
+    action: uart_cmd
+    params:
+      command: "echo start > /sys/class/remoteproc/remoteproc3/state; sleep 40; cat /sys/class/remoteproc/remoteproc3/state"
+      timeout: 90
+    on_fail: continue
+
+  - id: probe_after
+    action: uart_cmd
+    params:
+      command: "cat /sys/kernel/debug/dsp_log_probe/report"
+      timeout: 60
+      save: "/tmp/serial_logs/maili_dsp_probe_after.txt"
+    on_fail: continue
+
+  # full dump of SMEM item 470 (host 2 = ADSP, 5 = CDSP), twice 15 s apart to see if it is live
+  - id: dump470_a
+    action: uart_cmd
+    params:
+      command: "cat /sys/kernel/debug/dsp_log_probe/dump"
+      timeout: 60
+      save: "/tmp/serial_logs/maili_dsp_dump470_a.txt"
+    on_fail: continue
+
+  - id: dump470_b
+    action: uart_cmd
+    params:
+      command: "sleep 15; cat /sys/kernel/debug/dsp_log_probe/dump"
+      timeout: 90
+      save: "/tmp/serial_logs/maili_dsp_dump470_b.txt"
+    on_fail: continue
+
+  - id: rproc_dbg
+    action: uart_cmd
+    params:
+      command: "for d in /sys/kernel/debug/remoteproc/remoteproc2 /sys/kernel/debug/remoteproc/remoteproc3; do echo == $d; cat $d/carveout_memories; cat $d/resource_table | head -n 40; done"
+      timeout: 60
+      save: "/tmp/serial_logs/maili_dsp_rproc_dbg.txt"
+    on_fail: continue
+
+  - id: fastrpc_glink
+    action: uart_cmd
+    params:
+      command: "ls /sys/bus/rpmsg/devices/ /dev/fastrpc* /dev/rpmsg* 2>&1; dmesg -n 1; dmesg | grep -iE 'remoteproc|adsp|cdsp|fastrpc|glink|smem' | tail -n 60"
+      timeout: 60
+      save: "/tmp/serial_logs/maili_dsp_dmesg.txt"
+    on_fail: continue
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 5
+
+  - id: power_off_end
+    action: power_off
+    params:
+      sleep: 5

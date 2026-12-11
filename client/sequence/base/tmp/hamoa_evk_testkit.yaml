@@ -1,0 +1,60 @@
+# ============================================================
+# Hamoa EVK – linux-next default sequence
+#   1. build linux-next-hamoa-evk with sheepdog -> images/hamoa-iot-evk/efi.bin, dtb.bin
+#      (dtb: hamoa-iot-evk-el2.dtb from hamoa_evk_config.yaml)
+#   2. EDL + flash with hamoa-evk_shell246.bat
+#   3. power on and capture the serial console
+#
+# Run against the hamoa_evk board on the bridge server:
+#   python client/sequence_runner.py --host <IP> --device hamoa_evk \
+#       --sequence client/sequence/base/sequence_hamoa_evk.yaml
+# ============================================================
+
+# Board on the bridge server (client config.yaml 'devices:'); --device overrides.
+device: hamoa_evk
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/hamoa_evk_linux_next.log"
+
+  # --out-dir keeps every build output (ramdisk/, ramdisk.gz, boot.img,
+  # efi.bin, dtb.bin) in images/hamoa-iot-evk/ – the directory hamoa-evk_shell246.bat flashes
+  # from – so other boards can build in parallel in the same sheepdog workspace.
+  - id: compile_repo
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+        python3 sheepdog-slave.py --repo-config template-slave-qli.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next-hamoa-evk \
+        --compile-config defconfig --board-config hamoa_evk_config.yaml --build_only --out-dir images/hamoa-iot-evk"
+      timeout: 3600
+    on_fail: abort
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_edl
+    action: boot_edl
+    params:
+      sleep: 15                                       # wait for COM port to fully enumerate in EDL mode
+
+  - id: flash_image
+    action: windows_shell
+    params:
+      command: "hamoa-evk_shell246.bat"
+      timeout: 180
+    on_fail: abort
+
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 10
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 180                                   # total seconds to capture from boot

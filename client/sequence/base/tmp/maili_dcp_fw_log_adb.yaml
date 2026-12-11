@@ -1,0 +1,139 @@
+# maili: RAM-boot linux-next-maili and read the DCP firmware debug memory over
+# adb (initramfs USB gadget, serial 78d2b55). The UART path was dead in the
+# first run (SERIAL_ERROR Errno 2 right after power_off), so no uart_cmd here.
+# dtbo_a is already erased and dcp_a already flashed by maili_dcp_fw_log.yaml.
+# Output of every adb step lands in the sequence_runner log.
+device: maili
+
+sequence:
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_fastboot
+    action: boot_fastboot
+    params:
+      sleep: 20
+
+  - id: fastboot_boot
+    action: fastboot_boot
+    params:
+      image_path: "\\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\images\\maili\\boot.img"
+      timeout: 180
+    on_fail: abort
+
+  - id: wait_adb
+    action: wait
+    params:
+      seconds: 60
+
+  - id: adb_devices
+    action: adb
+    params:
+      command: "devices"
+      timeout: 30
+    on_fail: continue
+
+  - id: adb_uname
+    action: adb
+    params:
+      command: "shell uname -a"
+      serial: "78d2b55"
+      timeout: 30
+    on_fail: abort
+
+  - id: adb_dmesg
+    action: adb
+    params:
+      command: "shell dmesg"
+      serial: "78d2b55"
+      timeout: 60
+    on_fail: continue
+
+  - id: adb_mount_debugfs
+    action: adb
+    params:
+      command: "shell mount -t debugfs none /sys/kernel/debug"
+      serial: "78d2b55"
+      timeout: 30
+    on_fail: continue
+
+  - id: adb_ls_debugfs
+    action: adb
+    params:
+      command: "shell ls -l /sys/kernel/debug/dcp_hfi"
+      serial: "78d2b55"
+      timeout: 30
+    on_fail: continue
+
+  - id: adb_fw_log_size
+    action: adb
+    params:
+      command: "shell wc -c /sys/kernel/debug/dcp_hfi/fw_log"
+      serial: "78d2b55"
+      timeout: 30
+    on_fail: continue
+
+  - id: adb_fw_log_text
+    action: adb
+    params:
+      command: "shell head -c 4096 /sys/kernel/debug/dcp_hfi/fw_log"
+      serial: "78d2b55"
+      timeout: 30
+    on_fail: continue
+
+  - id: adb_fw_events_count
+    action: adb
+    params:
+      command: "shell wc -l /sys/kernel/debug/dcp_hfi/fw_events"
+      serial: "78d2b55"
+      timeout: 30
+    on_fail: continue
+
+  - id: adb_fw_events_head
+    action: adb
+    params:
+      command: "shell head -n 30 /sys/kernel/debug/dcp_hfi/fw_events"
+      serial: "78d2b55"
+      timeout: 30
+    on_fail: continue
+
+  - id: adb_fw_events_tail
+    action: adb
+    params:
+      command: "shell tail -n 15 /sys/kernel/debug/dcp_hfi/fw_events"
+      serial: "78d2b55"
+      timeout: 30
+    on_fail: continue
+
+  # the normal display probe must still work with the debug memory in place
+  - id: adb_drm
+    action: adb
+    params:
+      command: "shell ls -l /sys/class/drm/ /dev/dri/"
+      serial: "78d2b55"
+      timeout: 30
+    on_fail: continue
+
+  - id: adb_lsmod
+    action: adb
+    params:
+      command: "shell lsmod"
+      serial: "78d2b55"
+      timeout: 30
+    on_fail: continue
+
+  # reader state is per open: a second read returns only what is new
+  - id: adb_fw_log_size2
+    action: adb
+    params:
+      command: "shell wc -c /sys/kernel/debug/dcp_hfi/fw_log"
+      serial: "78d2b55"
+      timeout: 30
+    on_fail: continue
+
+  - id: power_off_end
+    action: power_off
+    params:
+      sleep: 5

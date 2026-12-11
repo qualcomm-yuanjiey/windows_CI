@@ -1,0 +1,67 @@
+# maili on LA meta: RAM-boot linux-next-maili with the LA firmware and check
+# GPU (A845) + ADSP/CDSP.
+#   - boot.img from template-slave-maili-fw.ini (out-dir images/maili_fw):
+#     linux-next-maili branch maili-gpu-video (hawi-gpu-v1 + iris maili v2),
+#     msm.separate_gpu_kms=1,
+#     ramdisk_add ./firmware_maili = LA gen81100_sqe/aqe.fw, gen81400_gmu.bin,
+#     qcom/maili/gen81100_zap.mbn (downstream graphics/x-bins/firmware)
+#   - ADSP/CDSP: split .mdt/.bNN copied at runtime from the on-board modem_a
+#     (vfat, /dev/sde16) to /lib/firmware/qcom/maili, .mdt renamed to the DT
+#     firmware-name (*.mbn); qcom_mdt_loader then finds the .bNN next to it.
+#   - MPSS is not started: without rmtfs/pd-mapper/tqftpserv in the initramfs
+#     it hits "DOG detects stalled initialization" after ~40 s and the
+#     recovery takes the board to Sahara (qcom_scm.download_mode=1).
+# Board must already have dtbo_a/vendor_boot_a erased and the Hawi abl.elf.
+device: maili
+
+sequence:
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/maili_la_fw_test.log"
+
+  - id: power_off
+    action: power_off
+    params: { sleep: 5 }
+
+  - id: boot_fastboot
+    action: boot_fastboot
+    params: { sleep: 20 }
+
+  - id: fastboot_boot
+    action: fastboot_boot
+    params:
+      image_path: "\\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\images\\maili_fw\\boot.img"
+      timeout: 180
+    on_fail: abort
+
+  - id: wait_shell
+    action: wait
+    params: { seconds: 45 }
+
+  # first open of the render node loads SQE/AQE/GMU, boots the GMU and
+  # PAS-loads the zap shader (hw_init fails loudly if any of that fails)
+  - id: gpu
+    action: uart_cmd
+    params:
+      command: "dmesg -n 1; exec 3</dev/dri/renderD128; sleep 2; exec 3<&-; ls -l /dev/dri/; dmesg | grep -iE 'adreno|gmu|zap|gpu' | grep -viE 'dcp|virtio|iommu group'"
+      timeout: 60
+    on_fail: continue
+
+  - id: stage_dsp_fw
+    action: uart_cmd
+    params:
+      command: "mkdir -p /mnt/m; mount -t vfat -o ro /dev/sde16 /mnt/m; F=/lib/firmware/qcom/maili; mkdir -p $F; for s in adsp adsp_dtb cdsp cdsp_dtb; do cp /mnt/m/image/$s.b* $F/; cp /mnt/m/image/$s.mdt $F/$s.mbn; done; du -sh $F"
+      timeout: 120
+    on_fail: abort
+
+  - id: start_dsp
+    action: uart_cmd
+    params:
+      command: "for r in /sys/class/remoteproc/remoteproc*; do case $(cat $r/name) in adsp|cdsp) echo start > $r/state;; esac; done; sleep 30; grep -H . /sys/class/remoteproc/*/state; ls /dev/fastrpc*; ls /sys/bus/rpmsg/devices/"
+      timeout: 90
+    on_fail: continue
+
+  - id: record_log
+    action: stop_uart
+    params: { duration: 5 }

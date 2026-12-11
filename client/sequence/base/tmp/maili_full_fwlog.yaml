@@ -1,0 +1,142 @@
+# maili: RAM-boot linux-next-maili with CONFIG_QCOM_DSP_LOG_PROBE and dump where
+# a DSP (ADSP/CDSP) log ring buffer could be read by the kernel (DT carveouts,
+# rproc state/resource table, SMEM items, remoteproc/fastrpc debugfs).
+# compile_repo rebuilds images/maili/boot.img (includes drivers/soc/qcom/dsp_log_probe.c).
+device: maili
+
+sequence:
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/maili_full_fwlog.log"
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_fastboot
+    action: boot_fastboot
+    params:
+      sleep: 20
+
+  - id: erase_dtbo
+    action: fastboot
+    params:
+      command: "erase dtbo_a"
+    on_fail: abort
+
+  - id: flash_dcp
+    action: fastboot
+    params:
+      command: "flash dcp_a \\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\Chip_doc\\maili\\firmware\\dcp.bin"
+      timeout: 120
+    on_fail: abort
+
+  - id: reboot_fastboot
+    action: fastboot
+    params:
+      command: "reboot bootloader"
+      timeout: 60
+
+  - id: wait_fastboot
+    action: wait
+    params:
+      seconds: 20
+
+  - id: fastboot_boot
+    action: fastboot_boot
+    params:
+      image_path: "\\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\images\\maili\\boot.img"
+      timeout: 180
+    on_fail: abort
+
+  - id: wait_shell
+    action: wait
+    params:
+      seconds: 40
+
+  - id: mount_debugfs
+    action: uart_cmd
+    params:
+      command: "mount -t debugfs none /sys/kernel/debug 2>/dev/null; dmesg -n 1; ls -l /lib/firmware/qcom/vpu /lib/firmware/qcom/maili /lib/firmware/qcom/gen81100*; ls /sys/kernel/debug/gmu_log"
+      timeout: 30
+      save: "/tmp/serial_logs/maili_full_ig_dev.txt"
+    on_fail: continue
+
+  - id: boot_dmesg
+    action: uart_cmd
+    params:
+      command: "dmesg | grep -iE 'iris|vpu|adreno|gmu|gen81100|zap|msm' | tail -n 80"
+      timeout: 60
+      save: "/tmp/serial_logs/maili_full_ig_dmesg_boot.txt"
+    on_fail: continue
+
+  # DCP: trace ring needs HFI_COMMAND_DEBUG_TRACE_CFG(1); string ring needs SET_LOG_LEVEL
+  - id: dcp_before
+    action: uart_cmd
+    params:
+      command: "ls /sys/kernel/debug/dcp_hfi; dmesg | grep -iE 'dcp.*(fw debug|trace|log)' | tail -n 10; wc -l /sys/kernel/debug/dcp_hfi/fw_events; od -A d -t x4 -N 32 /sys/kernel/debug/dcp_hfi/fw_log_raw"
+      timeout: 60
+      save: "/tmp/serial_logs/maili_full_dcp_before.txt"
+    on_fail: continue
+
+  - id: dcp_enable
+    action: uart_cmd
+    params:
+      command: "echo 1 > /sys/kernel/debug/dcp_hfi/fw_trace_cfg; for f in 0 1 2 3 4 5; do echo $f 0xffffffff > /sys/kernel/debug/dcp_hfi/fw_log_level; done; sleep 5; wc -l /sys/kernel/debug/dcp_hfi/fw_events; tail -n 8 /sys/kernel/debug/dcp_hfi/fw_events; echo == fw_log; cat /sys/kernel/debug/dcp_hfi/fw_log | head -n 40; echo == log_raw_hdr; od -A d -t x4 -N 32 /sys/kernel/debug/dcp_hfi/fw_log_raw"
+      timeout: 90
+      save: "/tmp/serial_logs/maili_full_dcp_enable.txt"
+    on_fail: continue
+
+  - id: dcp_dump_full
+    action: uart_cmd
+    params:
+      command: "echo 1 > /sys/kernel/debug/dcp_hfi/fw_trace_cfg; sleep 2; echo 0 > /sys/kernel/debug/dcp_hfi/fw_trace_cfg; echo ==BEGIN_FW_EVENTS; cat /sys/kernel/debug/dcp_hfi/fw_events; echo ==END_FW_EVENTS; echo ==BEGIN_LOG_RAW_HDR; od -A d -t x4 -N 64 /sys/kernel/debug/dcp_hfi/fw_log_raw; echo ==END_LOG_RAW_HDR"
+      timeout: 400
+      save: "/tmp/serial_logs/maili_full_dcp_fw_events.txt"
+    on_fail: continue
+
+  - id: gmu_before
+    action: uart_cmd
+    params:
+      command: "cat /sys/kernel/debug/gmu_log"
+      timeout: 30
+      save: "/tmp/serial_logs/maili_full_gmu_log_before.txt"
+    on_fail: continue
+
+  # opening the DRM render node makes msm load the GPU: firmware + GMU boot
+  - id: gpu_open
+    action: uart_cmd
+    params:
+      command: "exec 3</dev/dri/renderD128; sleep 8; exec 3<&-; dmesg | grep -iE 'adreno|gmu|gen81100|zap|hfi|a8xx|msm' | tail -n 60"
+      timeout: 90
+      save: "/tmp/serial_logs/maili_full_ig_gpu_open.txt"
+    on_fail: continue
+
+  - id: gmu_after
+    action: uart_cmd
+    params:
+      command: "cat /sys/kernel/debug/gmu_log"
+      timeout: 30
+      save: "/tmp/serial_logs/maili_full_gmu_log_after.txt"
+    on_fail: continue
+
+  # opening the V4L2 node makes iris load firmware and init the core (dbgq is flushed on every HFI response irq)
+  - id: iris_open
+    action: uart_cmd
+    params:
+      command: "for v in /dev/video0 /dev/video1; do echo == $v; (exec 3<$v; sleep 8); done; dmesg | grep -iE 'iris|vpu|video' | tail -n 120; echo fwlog_lines=$(dmesg | grep -c iris-fwlog); echo ==BEGIN_IRIS_FWLOG; dmesg | grep iris-fwlog; echo ==END_IRIS_FWLOG"
+      timeout: 90
+      save: "/tmp/serial_logs/maili_full_ig_iris_open.txt"
+    on_fail: continue
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 5
+
+  - id: power_off_end
+    action: power_off
+    params:
+      sleep: 5

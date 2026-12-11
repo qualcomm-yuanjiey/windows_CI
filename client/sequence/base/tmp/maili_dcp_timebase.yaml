@@ -1,0 +1,127 @@
+# maili: measure the DCP firmware timestamp domain. Compares (a) DCP_TS dmesg lines
+# (ktime_get vs firmware hw_time of FRAME_SCAN_COMPLETE, needs drm.debug=0x2) and
+# (b) fw_events 'time' deltas against /proc/uptime brackets taken around HFI traffic.
+# adb only, serial 78d2b55, same boot flow as maili_dcp_fw_log_enable.yaml.
+device: maili
+
+sequence:
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_fastboot
+    action: boot_fastboot
+    params:
+      sleep: 20
+
+  - id: fastboot_boot
+    action: fastboot_boot
+    params:
+      image_path: "\\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\images\\maili\\boot.img"
+      timeout: 180
+    on_fail: abort
+
+  # adb came up ~70-100 s after fastboot boot last time, do not guess a sleep.
+  - id: wait_adb
+    action: adb
+    params:
+      command: "wait-for-device"
+      serial: "78d2b55"
+      timeout: 300
+    on_fail: abort
+
+  - id: settle
+    action: wait
+    params:
+      seconds: 15
+
+  - id: uname
+    action: adb
+    params: { command: "shell uname -a", serial: "78d2b55", timeout: 30 }
+    on_fail: abort
+
+  - id: mount_debugfs
+    action: adb
+    params: { command: "shell mount -t debugfs none /sys/kernel/debug", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  - id: ls_nodes
+    action: adb
+    params: { command: "shell ls -l /sys/kernel/debug/dcp_hfi", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  - id: drm_debug_on
+    action: adb
+    params: { command: "shell echo 0x2 > /sys/module/drm/parameters/debug", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: timer_msg
+    action: adb
+    params: { command: "shell dmesg | grep -i -E 'arch_timer|architected|cntfrq|sched_clock'", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: timer_list
+    action: adb
+    params: { command: "shell grep -i -E 'freq|arch_sys' /proc/timer_list", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: clk_src
+    action: adb
+    params: { command: "shell cat /sys/devices/system/clocksource/clocksource0/current_clocksource", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: ev_before
+    action: adb
+    params: { command: "shell cat /proc/uptime; wc -l /sys/kernel/debug/dcp_hfi/fw_events; head -n 6 /sys/kernel/debug/dcp_hfi/fw_events", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: traffic1
+    action: adb
+    params: { command: "shell cat /proc/uptime; echo 1 > /sys/kernel/debug/dcp_hfi/fw_trace_cfg; echo 1 0x1e > /sys/kernel/debug/dcp_hfi/fw_log_level; cat /proc/uptime; tail -n 6 /sys/kernel/debug/dcp_hfi/fw_events; cat /proc/uptime", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: gap
+    action: wait
+    params:
+      seconds: 20
+
+  - id: traffic2
+    action: adb
+    params: { command: "shell cat /proc/uptime; echo 1 > /sys/kernel/debug/dcp_hfi/fw_trace_cfg; echo 2 0x1e > /sys/kernel/debug/dcp_hfi/fw_log_level; cat /proc/uptime; tail -n 6 /sys/kernel/debug/dcp_hfi/fw_events; cat /proc/uptime", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: ev_all_tail
+    action: adb
+    params: { command: "shell tail -n 30 /sys/kernel/debug/dcp_hfi/fw_events", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: fw_log_text
+    action: adb
+    params: { command: "shell cat /sys/kernel/debug/dcp_hfi/fw_log", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: trace_raw
+    action: adb
+    params: { command: "shell od -A d -t x8 -N 256 /sys/kernel/debug/dcp_hfi/fw_trace_raw", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: dcp_ts
+    action: adb
+    params: { command: "shell dmesg | grep -E 'DCP_TS|vblank|HFI resp' | tail -n 60", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: uptime_end
+    action: adb
+    params: { command: "shell cat /proc/uptime", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: dmesg_all
+    action: adb
+    params: { command: "shell dmesg", serial: "78d2b55", timeout: 90 }
+    on_fail: continue
+
+  - id: power_off_end
+    action: power_off
+    params:
+      sleep: 5

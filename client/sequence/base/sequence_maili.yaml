@@ -1,0 +1,68 @@
+# ============================================================
+# Maili MTP (SM8950) – linux-next quick boot test
+#   1. build linux-next-maili with sheepdog -> images/maili/boot.img
+#      (header-v2 boot.img: Image + maili-mtp.dtb + initramfs, cmdline from
+#       template-slave-maili.ini)
+#   2. TAC boot to fastboot, erase dtbo_a, 'fastboot boot' the boot.img
+#      (RAM boot on the LE meta Maili_IoT.LE.1.0-00052-STD.APQ.INT-1)
+#   3. capture the serial console
+#
+# Run against the maili board on the bridge server:
+#   python client/sequence_runner.py --host <IP> --device maili \
+#       --sequence client/sequence/base/sequence_maili.yaml
+# ============================================================
+
+# Board on the bridge server (client config.yaml 'devices:'); --device overrides.
+device: maili
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/maili_linux_next.log"
+
+  - id: compile_repo
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+        python3 sheepdog-slave.py --repo-config template-slave-maili.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next-maili \
+        --compile-config defconfig --board-config maili_config.yaml --build_only --out-dir images/maili"
+      timeout: 3600
+    on_fail: abort
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_fastboot
+    action: boot_fastboot
+    params:
+      sleep: 20                                       # wait for ABL fastboot to enumerate
+
+  # ABL applies the downstream overlays in dtbo_a on top of the upstream dtb
+  # and refuses to boot when that fails ("ufdt apply overlay failed").
+  # Erasing dtbo_a breaks the downstream LE boot until dtbo_a is reflashed.
+  - id: erase_dtbo
+    action: fastboot
+    params:
+      command: "erase dtbo_a"
+    on_fail: abort
+
+  - id: fastboot_boot
+    action: fastboot_boot
+    params:
+      image_path: "\\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\images\\maili\\boot.img"
+      timeout: 180
+    on_fail: abort
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 180                                   # total seconds to capture from boot
+
+  - id: power_off_end
+    action: power_off
+    params:
+      sleep: 5

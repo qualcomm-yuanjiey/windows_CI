@@ -1,0 +1,109 @@
+# ============================================================
+# Maili MTP (SM8950) – linux-next DCP display bring-up
+#   same flow as sequence_maili.yaml, plus DCP / DRM checks on the UART shell
+#   1. build linux-next-maili with sheepdog -> images/maili/boot.img
+#      (header-v2 boot.img: Image + maili-mtp.dtb + initramfs, cmdline from
+#       template-slave-maili.ini)
+#   2. TAC boot to fastboot, erase dtbo_a, 'fastboot boot' the boot.img
+#      (RAM boot on the LE meta Maili_IoT.LE.1.0-00052-STD.APQ.INT-1)
+#   3. capture the serial console
+#
+# Run against the maili board on the bridge server:
+#   python client/sequence_runner.py --host <IP> --device maili \
+#       --sequence client/sequence/base/sequence_maili_dcp.yaml
+# ============================================================
+
+# Board on the bridge server (client config.yaml 'devices:'); --device overrides.
+device: maili
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/maili_dcp.log"
+
+  - id: compile_repo
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+        python3 sheepdog-slave.py --repo-config template-slave-maili.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next-maili \
+        --compile-config defconfig --board-config maili_config.yaml --build_only --out-dir images/maili"
+      timeout: 3600
+    on_fail: abort
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_fastboot
+    action: boot_fastboot
+    params:
+      sleep: 20                                       # wait for ABL fastboot to enumerate
+
+  # ABL applies the downstream overlays in dtbo_a on top of the upstream dtb
+  # and refuses to boot when that fails ("ufdt apply overlay failed").
+  # Erasing dtbo_a breaks the downstream LE boot until dtbo_a is reflashed.
+  - id: erase_dtbo
+    action: fastboot
+    params:
+      command: "erase dtbo_a"
+    on_fail: abort
+
+  # DCP firmware with mmio-virtio support (dev build, FAT image with
+  # image/dcp.mbn + dcp_dtb.mbn). Replaces the LE meta DCP firmware.
+  - id: flash_dcp
+    action: fastboot
+    params:
+      command: "flash dcp_a \\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\Chip_doc\\maili\\firmware\\dcp.bin"
+      timeout: 120
+    on_fail: abort
+
+  - id: reboot_fastboot
+    action: fastboot
+    params:
+      command: "reboot bootloader"
+      timeout: 60
+
+  - id: wait_fastboot
+    action: wait
+    params:
+      seconds: 20
+
+  - id: fastboot_boot
+    action: fastboot_boot
+    params:
+      image_path: "\\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\images\\maili\\boot.img"
+      timeout: 180
+    on_fail: abort
+
+  - id: wait_shell
+    action: wait
+    params:
+      seconds: 40
+
+  - id: dmesg_dcp
+    action: uart_cmd
+    params:
+      command: "dmesg -n 1; dmesg | grep -iE 'dcp|virtio|msm|drm|nt37802|panel|dsi|hfi' | grep -vE 'vblank|Call trace|drm_crtc_wait|drm_client|drm_fb_helper' | head -120"
+      timeout: 60
+      save: "/tmp/serial_logs/maili_dcp_dmesg.txt"
+    on_fail: continue
+
+  - id: drm_state
+    action: uart_cmd
+    params:
+      command: "lsmod | grep -iE 'msm|nt378|virtio'; ls -l /sys/class/drm/ /dev/dri/; cat /sys/class/drm/card*-*/status"
+      timeout: 60
+    on_fail: continue
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 5
+
+  - id: power_off_end
+    action: power_off
+    params:
+      sleep: 5

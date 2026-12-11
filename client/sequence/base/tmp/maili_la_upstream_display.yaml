@@ -1,0 +1,74 @@
+# maili on LA meta: RAM-boot linux-next-maili (maili-dcp) and check DCP/DRM.
+# Starts from ABL fastboot; erases dtbo_a + vendor_boot_a for the LA ABL.
+device: maili
+
+sequence:
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/maili_la_upstream.log"
+
+  # Board is already in ABL fastboot (TAC FTASZGV8 Open() fails with access
+  # violation). LA ABL needs dtbo_a + vendor_boot_a erased to fastboot boot a
+  # header-v2 boot.img (Confluence LK "Maili / SM8950"). Breaks LA boot.
+  - id: erase_dtbo
+    action: fastboot
+    params:
+      command: "erase dtbo_a"
+    on_fail: abort
+
+  - id: erase_vendor_boot
+    action: fastboot
+    params:
+      command: "erase vendor_boot_a"
+    on_fail: abort
+
+  - id: fastboot_boot
+    action: fastboot_boot
+    params:
+      image_path: "\\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\images\\maili\\boot.img"
+      timeout: 180
+    on_fail: abort
+
+  - id: wait_shell
+    action: wait
+    params:
+      seconds: 60
+
+  - id: dmesg_dcp
+    action: uart_cmd
+    params:
+      command: "dmesg -n 1; dmesg | grep -iE 'dcp|virtio|msm|drm|nt37802|panel|dsi|hfi' | grep -vE 'vblank|Call trace|drm_crtc_wait|drm_client|drm_fb_helper' | head -n 120"
+      timeout: 60
+      save: "/tmp/serial_logs/maili_la_upstream_dmesg.txt"
+    on_fail: continue
+
+  - id: drm_state
+    action: uart_cmd
+    params:
+      command: "uname -a; lsmod | grep -iE 'msm|nt378|virtio'; ls -l /sys/class/drm/ /dev/dri/ /dev/fb* ; cat /sys/class/drm/card*-*/status /sys/class/drm/card*-*/enabled"
+      timeout: 60
+    on_fail: continue
+
+  # The initramfs USB gadget reports the SoC serial (Chip Num 0x78D2B55), not
+  # the LA serial f6a680da in the bridge config, so pass it explicitly.
+  - id: adb_dcp
+    action: adb
+    params:
+      command: "shell dmesg | grep -iE 'dcp|virtio|nt37802|panel|dsi|drm' | grep -v vblank"
+      serial: "78d2b55"
+      timeout: 30
+    on_fail: continue
+
+  - id: adb_drm_state
+    action: adb
+    params:
+      command: "shell ls -l /sys/class/drm/ /dev/dri/; cat /sys/class/drm/card*-*/status"
+      serial: "78d2b55"
+      timeout: 30
+    on_fail: continue
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 5

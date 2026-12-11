@@ -1,0 +1,133 @@
+# maili: RAM-boot linux-next-maili (DCP fw debug memory + fw_trace_cfg /
+# fw_log_level debugfs nodes), read the memory BEFORE and AFTER enabling the
+# firmware trace / log features over HFI. adb only (UART is dead), commands are
+# split on whitespace by the bridge and run without cmd.exe, so '>' is
+# interpreted by the board's sh. dtbo_a is already erased, dcp_a already flashed.
+device: maili
+
+sequence:
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_fastboot
+    action: boot_fastboot
+    params:
+      sleep: 20
+
+  - id: fastboot_boot
+    action: fastboot_boot
+    params:
+      image_path: "\\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\images\\maili\\boot.img"
+      timeout: 180
+    on_fail: abort
+
+  # adb came up ~70-100 s after fastboot boot last time, do not guess a sleep.
+  - id: wait_adb
+    action: adb
+    params:
+      command: "wait-for-device"
+      serial: "78d2b55"
+      timeout: 300
+    on_fail: abort
+
+  - id: settle
+    action: wait
+    params:
+      seconds: 15
+
+  - id: uname
+    action: adb
+    params: { command: "shell uname -a", serial: "78d2b55", timeout: 30 }
+    on_fail: abort
+
+  - id: mount_debugfs
+    action: adb
+    params: { command: "shell mount -t debugfs none /sys/kernel/debug", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  - id: ls_nodes
+    action: adb
+    params: { command: "shell ls -l /sys/kernel/debug/dcp_hfi", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  # ---- baseline, before enabling anything ----
+  - id: base_log_hdr
+    action: adb
+    params: { command: "shell od -A d -t x4 -N 64 /sys/kernel/debug/dcp_hfi/fw_log_raw", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  - id: base_trace_raw
+    action: adb
+    params: { command: "shell od -A d -t x4 -N 256 /sys/kernel/debug/dcp_hfi/fw_trace_raw", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  # ---- enable trace events and log strings in the firmware ----
+  - id: trace_cfg_on
+    action: adb
+    params: { command: "shell echo 1 > /sys/kernel/debug/dcp_hfi/fw_trace_cfg", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  - id: log_level_trace
+    action: adb
+    params: { command: "shell echo 1 0x1e > /sys/kernel/debug/dcp_hfi/fw_log_level", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  - id: log_level_log
+    action: adb
+    params: { command: "shell echo 2 0x1e > /sys/kernel/debug/dcp_hfi/fw_log_level", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  # a few more HFI round trips so the firmware has something to trace and log
+  - id: more_traffic_1
+    action: adb
+    params: { command: "shell echo 1 > /sys/kernel/debug/dcp_hfi/fw_trace_cfg", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  - id: more_traffic_2
+    action: adb
+    params: { command: "shell echo 2 0x1e > /sys/kernel/debug/dcp_hfi/fw_log_level", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  # ---- after ----
+  - id: after_log_hdr
+    action: adb
+    params: { command: "shell od -A d -t x4 -N 64 /sys/kernel/debug/dcp_hfi/fw_log_raw", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  - id: after_log_text
+    action: adb
+    params: { command: "shell cat /sys/kernel/debug/dcp_hfi/fw_log", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: after_trace_raw
+    action: adb
+    params: { command: "shell od -A d -t x4 -N 512 /sys/kernel/debug/dcp_hfi/fw_trace_raw", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  - id: after_events_count
+    action: adb
+    params: { command: "shell wc -l /sys/kernel/debug/dcp_hfi/fw_events", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  - id: after_events_head
+    action: adb
+    params: { command: "shell head -n 40 /sys/kernel/debug/dcp_hfi/fw_events", serial: "78d2b55", timeout: 30 }
+    on_fail: continue
+
+  # second read of the text ring must return only new data (per-open reader)
+  - id: after_log_text2
+    action: adb
+    params: { command: "shell cat /sys/kernel/debug/dcp_hfi/fw_log", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: dmesg_all
+    action: adb
+    params: { command: "shell dmesg", serial: "78d2b55", timeout: 60 }
+    on_fail: continue
+
+  - id: power_off_end
+    action: power_off
+    params:
+      sleep: 5

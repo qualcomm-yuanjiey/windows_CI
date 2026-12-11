@@ -1,0 +1,126 @@
+# maili: RAM-boot linux-next-maili with CONFIG_QCOM_DSP_LOG_PROBE and dump where
+# a DSP (ADSP/CDSP) log ring buffer could be read by the kernel (DT carveouts,
+# rproc state/resource table, SMEM items, remoteproc/fastrpc debugfs).
+# compile_repo rebuilds images/maili/boot.img (includes drivers/soc/qcom/dsp_log_probe.c).
+device: maili
+
+sequence:
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/maili_iris_gmu.log"
+
+  - id: compile_repo
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+        python3 sheepdog-slave.py --repo-config template-slave-maili.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next-maili \
+        --compile-config defconfig --board-config maili_config.yaml --build_only --out-dir images/maili"
+      timeout: 1800
+    on_fail: abort
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_fastboot
+    action: boot_fastboot
+    params:
+      sleep: 20
+
+  - id: erase_dtbo
+    action: fastboot
+    params:
+      command: "erase dtbo_a"
+    on_fail: abort
+
+  - id: flash_dcp
+    action: fastboot
+    params:
+      command: "flash dcp_a \\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\Chip_doc\\maili\\firmware\\dcp.bin"
+      timeout: 120
+    on_fail: abort
+
+  - id: reboot_fastboot
+    action: fastboot
+    params:
+      command: "reboot bootloader"
+      timeout: 60
+
+  - id: wait_fastboot
+    action: wait
+    params:
+      seconds: 20
+
+  - id: fastboot_boot
+    action: fastboot_boot
+    params:
+      image_path: "\\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\images\\maili\\boot.img"
+      timeout: 180
+    on_fail: abort
+
+  - id: wait_shell
+    action: wait
+    params:
+      seconds: 40
+
+  - id: mount_debugfs
+    action: uart_cmd
+    params:
+      command: "mount -t debugfs none /sys/kernel/debug 2>/dev/null; dmesg -n 1; ls -l /lib/firmware/qcom/vpu /lib/firmware/qcom/maili /lib/firmware/qcom/gen81100*; ls /sys/kernel/debug/gmu_log"
+      timeout: 30
+      save: "/tmp/serial_logs/maili_ig_dev.txt"
+    on_fail: continue
+
+  - id: boot_dmesg
+    action: uart_cmd
+    params:
+      command: "dmesg | grep -iE 'iris|vpu|adreno|gmu|gen81100|zap|msm' | tail -n 80"
+      timeout: 60
+      save: "/tmp/serial_logs/maili_ig_dmesg_boot.txt"
+    on_fail: continue
+
+  - id: gmu_before
+    action: uart_cmd
+    params:
+      command: "cat /sys/kernel/debug/gmu_log"
+      timeout: 30
+      save: "/tmp/serial_logs/maili_gmu_log_before.txt"
+    on_fail: continue
+
+  # opening the DRM render node makes msm load the GPU: firmware + GMU boot
+  - id: gpu_open
+    action: uart_cmd
+    params:
+      command: "exec 3</dev/dri/renderD128; sleep 8; exec 3<&-; dmesg | grep -iE 'adreno|gmu|gen81100|zap|hfi|a8xx|msm' | tail -n 60"
+      timeout: 90
+      save: "/tmp/serial_logs/maili_ig_gpu_open.txt"
+    on_fail: continue
+
+  - id: gmu_after
+    action: uart_cmd
+    params:
+      command: "cat /sys/kernel/debug/gmu_log"
+      timeout: 30
+      save: "/tmp/serial_logs/maili_gmu_log_after.txt"
+    on_fail: continue
+
+  # opening the V4L2 node makes iris load firmware and init the core (dbgq is flushed on every HFI response irq)
+  - id: iris_open
+    action: uart_cmd
+    params:
+      command: "for v in /dev/video0 /dev/video1; do echo == $v; (exec 3<$v; sleep 8); done; dmesg | grep -iE 'iris|vpu|video' | tail -n 120; echo fwlog_lines=$(dmesg | grep -c iris-fwlog)"
+      timeout: 90
+      save: "/tmp/serial_logs/maili_ig_iris_open.txt"
+    on_fail: continue
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 5
+
+  - id: power_off_end
+    action: power_off
+    params:
+      sleep: 5

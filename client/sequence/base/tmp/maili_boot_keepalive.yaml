@@ -1,0 +1,40 @@
+# maili: RAM-boot linux-next-maili and LEAVE THE BOARD RUNNING (no power_off at
+# the end) so follow-up adb experiments can run against it.
+# dtbo_a is already erased, dcp_a already flashed.
+device: maili
+
+sequence:
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_fastboot
+    action: boot_fastboot
+    params:
+      sleep: 20
+
+  - id: fastboot_boot
+    action: fastboot_boot
+    params:
+      image_path: "\\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\images\\maili\\boot.img"
+      timeout: 180
+    on_fail: abort
+
+  - id: wait_adb
+    action: adb
+    params:
+      command: "wait-for-device"
+      serial: "78d2b55"
+      timeout: 300
+    on_fail: abort
+
+  - id: settle
+    action: wait
+    params:
+      seconds: 15
+
+  - id: uname
+    action: adb
+    params: { command: "shell uname -a", serial: "78d2b55", timeout: 30 }
+    on_fail: abort

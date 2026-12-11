@@ -1,0 +1,51 @@
+# ============================================================
+# QCS615 RIDE (talos) – linux-next default sequence
+#   1. build linux-next-qcs615-ride with sheepdog -> images/qcs615/efi.bin, dtb.bin
+#      (dtb: qcs615-ride.dtb from talos_config.yaml – non-EL2, Gunyah)
+#   2. EDL + flash with talos_shell246.bat
+#   3. power on and capture the serial console
+#
+# Run against the talos board on the bridge server:
+#   python client/sequence_runner.py --host <IP> --device talos \
+#       --sequence client/sequence/base/sequence_qcs615_ride.yaml
+# ============================================================
+
+# Board on the bridge server (client config.yaml 'devices:'); --device overrides.
+device: talos
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/qcs615_ride_ufs_g3_reflash.log"
+
+  # --out-dir keeps every build output (ramdisk/, ramdisk.gz, boot.img,
+  # efi.bin, dtb.bin) in images/qcs615/ – the directory talos_shell246.bat flashes
+  # from – so other boards can build in parallel in the same sheepdog workspace.
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_edl
+    action: boot_edl
+    params:
+      sleep: 15                                       # wait for COM port to fully enumerate in EDL mode
+
+  - id: flash_image
+    action: windows_shell
+    params:
+      command: "talos_shell246.bat"
+      timeout: 180
+    on_fail: abort
+
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 10
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 120                                   # total seconds to capture from boot

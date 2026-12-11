@@ -1,0 +1,118 @@
+# maili: RAM-boot linux-next-maili with the DCP firmware debug memory
+# (dcp_hfi_init_fw_trace_mem) and check what the DCP firmware writes there.
+# Same boot flow as sequence_maili_dcp.yaml, run the compile step separately
+# (images/maili/boot.img must already contain the dcp_hfi_debug.c change).
+device: maili
+
+sequence:
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/maili_dcp_fw_log.log"
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_fastboot
+    action: boot_fastboot
+    params:
+      sleep: 20
+
+  - id: erase_dtbo
+    action: fastboot
+    params:
+      command: "erase dtbo_a"
+    on_fail: abort
+
+  - id: flash_dcp
+    action: fastboot
+    params:
+      command: "flash dcp_a \\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\Chip_doc\\maili\\firmware\\dcp.bin"
+      timeout: 120
+    on_fail: abort
+
+  - id: reboot_fastboot
+    action: fastboot
+    params:
+      command: "reboot bootloader"
+      timeout: 60
+
+  - id: wait_fastboot
+    action: wait
+    params:
+      seconds: 20
+
+  - id: fastboot_boot
+    action: fastboot_boot
+    params:
+      image_path: "\\\\cse-cd02-lnx\\workspace2\\yyj\\git-repository\\Talos_repository\\upstream_linux-next\\linux-sheepdog\\images\\maili\\boot.img"
+      timeout: 180
+    on_fail: abort
+
+  - id: wait_shell
+    action: wait
+    params:
+      seconds: 40
+
+  # 1. did the mapping succeed, and did the SMMU fault on the DCP stream (0x15a3)?
+  - id: dmesg_fw_dbg
+    action: uart_cmd
+    params:
+      command: "dmesg -n 1; dmesg | grep -iE 'fw debug|fw trace|fw debug log|dcp|smmu|iommu|15a3' | grep -vE 'vblank|drm_crtc_wait|drm_client|drm_fb_helper' | head -n 80"
+      timeout: 60
+      save: "/tmp/serial_logs/maili_dcp_fw_log_dmesg.txt"
+    on_fail: continue
+
+  # 2. debugfs nodes present?
+  - id: mount_debugfs
+    action: uart_cmd
+    params:
+      command: "mount -t debugfs none /sys/kernel/debug 2>/dev/null; ls -l /sys/kernel/debug/dcp_hfi/"
+      timeout: 30
+    on_fail: continue
+
+  # 3. log ring header (write_idx / read_idx / size) via the first bytes, then the text
+  - id: fw_log
+    action: uart_cmd
+    params:
+      command: "wc -c /sys/kernel/debug/dcp_hfi/fw_log; head -c 4096 /sys/kernel/debug/dcp_hfi/fw_log"
+      timeout: 60
+      save: "/tmp/serial_logs/maili_dcp_fw_log_text.txt"
+    on_fail: continue
+
+  # 4. trace events
+  - id: fw_events
+    action: uart_cmd
+    params:
+      command: "wc -l /sys/kernel/debug/dcp_hfi/fw_events; head -n 40 /sys/kernel/debug/dcp_hfi/fw_events; echo ...; tail -n 20 /sys/kernel/debug/dcp_hfi/fw_events"
+      timeout: 60
+      save: "/tmp/serial_logs/maili_dcp_fw_events.txt"
+    on_fail: continue
+
+  # 5. display still up (the debug memory must not break the normal probe)
+  - id: drm_state
+    action: uart_cmd
+    params:
+      command: "ls -l /sys/class/drm/ /dev/dri/; cat /sys/class/drm/card*-*/status"
+      timeout: 60
+    on_fail: continue
+
+  # 6. second read must only return new data (reader state is per open)
+  - id: fw_log_second
+    action: uart_cmd
+    params:
+      command: "wc -c /sys/kernel/debug/dcp_hfi/fw_log"
+      timeout: 30
+    on_fail: continue
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 5
+
+  - id: power_off_end
+    action: power_off
+    params:
+      sleep: 5
