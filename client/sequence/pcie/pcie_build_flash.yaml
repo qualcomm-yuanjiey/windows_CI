@@ -1,0 +1,52 @@
+# ============================================================
+# Build the current linux-next tree (defconfig + temporary sysperf / PCIe debug block),
+# flash hamoa-iot-evk and boot it. Run pcie_tools_suite.yaml afterwards.
+#
+#   python client/sequence_runner.py --host 10.64.68.116 --device hamoa_evk \
+#       --sequence client/sequence/pcie/pcie_build_flash.yaml
+#
+# Check "Linux version" in /tmp/serial_logs/pcie_build_flash.log against the built kernel.
+# ============================================================
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/pcie_build_flash.log"
+
+  - id: compile_repo
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog && \
+        python3 sheepdog-slave.py --repo-config template-slave-qli.ini --local=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/linux-next \
+        --compile-config defconfig --board-config hamoa_evk_config.yaml --build_only --out-dir images/hamoa-iot-evk"
+      timeout: 3600
+    on_fail: abort
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: boot_edl
+    action: boot_edl
+    params:
+      sleep: 15
+
+  - id: flash_image
+    action: windows_shell
+    params:
+      command: "hamoa-evk_shell246.bat"
+      timeout: 180
+    on_fail: abort
+
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 10
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 120

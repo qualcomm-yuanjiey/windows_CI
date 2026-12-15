@@ -1,0 +1,100 @@
+# ============================================================
+# ISSUES K2 recheck (no compile / no flash): bwctrl speed change through the
+# PCIe_Port_Link_Speed cooling device of the ASM2824 DSP, on a freshly booted board.
+#   boot 1: apst_off -> ps4 -> busy      boot 2: ps4 -> busy (PS4 first, clean link)
+#
+#   python client/sequence_runner.py --host 10.64.68.116 --device hamoa_evk \
+#       --sequence client/sequence/pcie/pcie_k2_thermal.yaml
+#
+# Needs CONFIG_PCIE_THERMAL. Output: Chip_doc/hamoa_evk_doc/pcie/runs/latest/k2_thermal_*.txt
+# ============================================================
+
+sequence:
+
+  - id: read_uart
+    action: read_uart
+    params:
+      output: "/tmp/serial_logs/pcie_k2_thermal.log"
+
+  - id: power_off
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: power_on
+    action: power_on
+    params:
+      sleep: 60
+
+  - id: push_tools
+    action: linux_shell
+    params:
+      # TEST_kit_tools categories this suite uses (it also pushes the Chip_doc scripts and runs
+      # common/setup.sh; /pcie_tools is the compatibility view)
+      command: "T3K_DEVICE=hamoa_evk bash /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Test_kit/tools/board_prepare.sh \
+        pcie storage stress sched tracing memory && \
+        cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/sysperf/board && \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python t3k.py push \
+        /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/scripts/blktests_config /pcie_tools/blktests/config"
+      timeout: 900
+    on_fail: abort
+
+  - id: setup_tools
+    action: adb
+    params:
+      command: "shell sh /pcie_tools/setup.sh; cp /pcie_tools/scripts/*.sh /pcie_tools/; adduser -D -H -s /pcie_tools/bin/user-shell blkt; id blkt"
+    on_fail: abort
+
+  - id: k2_boot1
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/sysperf/board && \
+        D=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/runs/latest; \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python t3k.py --timeout 200 shell \
+        '. /pcie_tools/env.sh; setpci -s 0003:02:08.0 CAP_EXP+12.w; sh /pcie_tools/k2_thermal.sh apst_off ps4 busy' > $D/k2_thermal_boot1.txt 2>&1"
+      timeout: 300
+    on_fail: continue
+
+  - id: power_off_2
+    action: power_off
+    params:
+      sleep: 5
+
+  - id: power_on_2
+    action: power_on
+    params:
+      sleep: 60
+
+  - id: push_tools_2
+    action: linux_shell
+    params:
+      # TEST_kit_tools categories this suite uses (it also pushes the Chip_doc scripts and runs
+      # common/setup.sh; /pcie_tools is the compatibility view)
+      command: "T3K_DEVICE=hamoa_evk bash /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Test_kit/tools/board_prepare.sh \
+        pcie storage stress sched tracing memory && \
+        cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/sysperf/board && \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python t3k.py push \
+        /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/scripts/blktests_config /pcie_tools/blktests/config"
+      timeout: 900
+    on_fail: abort
+
+  - id: setup_tools_2
+    action: adb
+    params:
+      command: "shell sh /pcie_tools/setup.sh; cp /pcie_tools/scripts/*.sh /pcie_tools/; adduser -D -H -s /pcie_tools/bin/user-shell blkt; id blkt"
+    on_fail: abort
+
+  - id: k2_boot2
+    action: linux_shell
+    params:
+      command: "cd /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/sysperf/board && \
+        D=/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/upstream_linux-next/linux-sheepdog/Chip_doc/hamoa_evk_doc/pcie/runs/latest; \
+        /local/mnt/workspace/yyj/python_env/venv/bin/python t3k.py --timeout 200 shell \
+        '. /pcie_tools/env.sh; setpci -s 0003:02:08.0 CAP_EXP+12.w; sh /pcie_tools/k2_thermal.sh ps4 busy' > $D/k2_thermal_boot2.txt 2>&1"
+      timeout: 300
+    on_fail: continue
+
+  - id: record_log
+    action: stop_uart
+    params:
+      duration: 5
