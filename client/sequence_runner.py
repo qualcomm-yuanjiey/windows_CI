@@ -83,8 +83,10 @@ class SequenceRunner:
 
     def __init__(self, host: str, command_port: int = 9000,
                  serial_log_port: int = 9001, auth_token: str = "",
-                 timeouts: dict = None):
+                 timeouts: dict = None, adb_serial: str = ""):
         self.host             = host
+        # default adb serial of the board (several boards share one bridge)
+        self.adb_serial       = adb_serial
         self.command_port     = command_port
         self.serial_log_port  = serial_log_port
         self.auth_token       = auth_token
@@ -398,7 +400,7 @@ class SequenceRunner:
             return False
         return self._check(
             client.adb(cmd,
-                       serial=params.get("serial", ""),
+                       serial=params.get("serial", self.adb_serial),
                        timeout=int(params.get("timeout", self._t.get("adb_default", 30)))),
             f"adb {cmd}"
         )
@@ -406,7 +408,7 @@ class SequenceRunner:
     def _act_adb_push(self, client: BridgeClient, params: dict) -> bool:
         return self._check(
             client.adb_push(params["local"], params["remote"],
-                            serial=params.get("serial", ""),
+                            serial=params.get("serial", self.adb_serial),
                             timeout=int(params.get("timeout", self._t.get("adb_push", 60)))),
             "adb_push"
         )
@@ -415,7 +417,7 @@ class SequenceRunner:
         return self._check(
             client.adb_pull(params["remote"],
                             local=params.get("local", "."),
-                            serial=params.get("serial", ""),
+                            serial=params.get("serial", self.adb_serial),
                             timeout=int(params.get("timeout", self._t.get("adb_pull", 60)))),
             "adb_pull"
         )
@@ -609,6 +611,7 @@ if __name__ == "__main__":
         serial_log_port=serial_log_port,
         auth_token=auth_token,
         timeouts=timeouts,
+        adb_serial=str(((cfg.get("devices") or {}).get(device) or {}).get("adb_serial", "")),
     )
     success = runner.run(steps)
     sys.exit(0 if success else 1)
